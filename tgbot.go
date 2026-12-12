@@ -545,7 +545,7 @@ func (a *App) tgVerify(user *User, s tgSender, consent bool) tgOutcome {
 		return o
 	}
 	id, _ := ins.LastInsertId()
-	why, err := autoApproveVerificationTx(tx, id, user.ID)
+	why, err := a.autoApproveVerificationTx(tx, id, user.ID)
 	switch {
 	case err != nil:
 		o.Kind = "error"
@@ -569,10 +569,11 @@ func (a *App) tgVerify(user *User, s tgSender, consent bool) tgOutcome {
 	return o
 }
 
-// tgCreditWork is the work a verification's credit brings (the referrals it
-// may qualify). It runs after the bot has answered, so the answer's timing
-// says nothing of the outcome.
-var tgCreditWork = func(a *App, userID int64) { a.processReferrals(userID) }
+// tgCreditWork is the work a verification's credit brings (the account's
+// submissions that waited for it, then the referrals they may qualify). It
+// runs after the bot has answered, so the answer's timing says nothing of
+// the outcome.
+var tgCreditWork = func(a *App, userID int64) { a.creditAwaiting(userID) }
 
 // tgAfterCheck runs between tgVerify's check that a Telegram account has no
 // live request and the request it files: a test widens the window there.

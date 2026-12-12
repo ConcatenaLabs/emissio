@@ -56,8 +56,8 @@ func (a *App) handleAdminReview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		back := "/admin/submissions"
-		if r.FormValue("back") == "/admin/queue" {
-			back = "/admin/queue"
+		if b := r.FormValue("back"); b == "/admin/queue" || strings.HasPrefix(b, "/admin/users/") {
+			back = b
 		}
 		a.redirect(w, r, back, fmt.Sprintf("Submission %d %sd.", id, action), "")
 	case "recheck":
@@ -358,7 +358,9 @@ func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {
 		if action == "approve" {
 			var userID int64
 			if a.db.QueryRow("SELECT user_id FROM verifications WHERE id = ?", id).Scan(&userID) == nil {
-				a.processReferrals(userID)
+				// The account's submissions that waited for it, then its
+				// referrals.
+				a.creditAwaiting(userID)
 			}
 		}
 		a.redirect(w, r, "/admin/verifications", fmt.Sprintf("Verification %d %sd.", id, action), "")

@@ -9,6 +9,27 @@
 </p>
 {{if not .Data.Items}}<p class="muted">Nothing waiting.</p>{{end}}
 {{range .Data.Health}}<p class="small{{if .Bad}} flash err{{end}}">{{.Text}}</p>{{end}}
+{{with .Data.Outside}}
+{{if .AwaitItems}}
+<details data-awaiting>
+  <summary><span class="pill awaiting-verification">awaiting verification</span> <strong>{{.AwaitItems}} passed items wait for {{.AwaitAccounts}} accounts to verify</strong></summary>
+  <div class="inner"><p class="small">Their checks passed, and nothing is credited until the account has a verified social account; then each is credited at once, oldest first. They are not in the queue. To decide one by hand, open its account: its submissions can be approved or rejected there.</p></div>
+</details>
+{{end}}
+{{if or .HeldSubs .HeldVerifs}}
+<details data-held>
+  <summary><span class="pill rejected">held</span> <strong>{{.HeldSubs}} submissions and {{.HeldVerifs}} verification requests of {{.HeldAccounts}} held accounts</strong></summary>
+  <div class="inner">
+    <p class="small">A held account can submit nothing new. These were filed before it was held. Each account's page lists its items.</p>
+    <form method="post" action="{{base}}/admin/queue/reject-held" class="inline-form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="expect" value="{{.HeldItems}}">
+      <button class="btn danger small" type="submit">Reject all {{.HeldItems}} items of held accounts</button>
+    </form>
+  </div>
+</details>
+{{end}}
+{{end}}
 {{range .Data.Items}}
 <details {{if eq .Kind "task"}}open{{end}}>
   <summary><span class="pill">{{.Kind}}</span> <strong>{{.Title}}</strong> · <a href="{{base}}/admin/users/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}unattributed{{end}}</a>{{if .Held}} <span class="pill rejected">held</span>{{end}}{{if .Signals.Any}} <span class="pill rejected">{{.Signals.Words}}</span>{{end}} · {{datetime .At}}</summary>
@@ -39,6 +60,25 @@
     {{end}}{{end}}
   </div>
 </details>
+{{end}}
+
+{{with .Data.Watch}}
+<div class="section" data-watch>
+  <h2>What no signal catches</h2>
+  <p class="small muted">Accounts that share nothing pass every signal. These figures show the shape of what is credited without a person. Counts and account numbers only.</p>
+  <h3>Automatic credits, last 7 days: {{seq .WeekTotal}} SEQ</h3>
+  <div class="table-scroll"><table class="table">
+    <tr><th>Account</th><th>Credits</th><th>SEQ</th></tr>
+    {{range .WeekTop}}<tr><td><a href="{{base}}/admin/users/{{.UserID}}">#{{.UserID}}</a></td><td>{{.Credits}}</td><td class="amount">{{seq .Amount}}</td></tr>{{else}}<tr><td colspan="3" class="muted">None.</td></tr>{{end}}
+  </table></div>
+  <h3>Accounts credited automatically more than {{.AutoBurst}} times in their first 24 hours: {{.FastTotal}}</h3>
+  {{if .Fast}}<p class="small">{{range $i, $f := .Fast}}{{if $i}}, {{end}}<a href="{{base}}/admin/users/{{$f.UserID}}">#{{$f.UserID}}</a> ({{$f.Credits}}){{end}}{{if .FastMore}} and more{{end}}</p>{{end}}
+  <h3>Registrations per day (UTC), marked above {{.RegBurst}}</h3>
+  <div class="table-scroll"><table class="table">
+    <tr>{{range .Days}}<th class="small">{{.Day}}</th>{{end}}</tr>
+    <tr>{{range .Days}}<td{{if .Over}} class="neg"{{end}}>{{.N}}{{if .Over}} <span class="pill rejected">burst</span>{{end}}</td>{{end}}</tr>
+  </table></div>
+</div>
 {{end}}
 
 <div class="section">

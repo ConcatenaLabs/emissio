@@ -4,8 +4,9 @@ package main
 // arrived yet (checks.go's wait verdict) does not send the submission to a
 // reviewer: the submission waits, and this poller runs the same check again
 // on every waiting submission. When the check passes it is credited through
-// the same boundary as at submission (autocredit.go: not while the account
-// is held or shares an uncleared signal, then it goes to a reviewer), unless
+// the same boundary as at submission (autocredit.go: an account with no
+// verified social account waits for one; one held, sharing an uncleared
+// signal or past the day's ceiling goes to a reviewer), unless
 // another account has claimed the transaction meanwhile; it is refused if
 // the check now fails for a reason the tester must fix; it goes to the
 // queue at once if the check now says a person must judge it; and it lapses
@@ -115,7 +116,7 @@ func (a *App) recheckOne(w waitingSub, at time.Time) {
 		if !a.endWaiting(w.ID, "pending", res.Note, "") {
 			return
 		}
-		if _, err := a.autoApproveSubmission(w.ID, w.UserID, funding); err != nil {
+		if _, _, err := a.autoApproveSubmission(w.ID, w.UserID, funding); err != nil {
 			log.Printf("waiting submission %d: %v", w.ID, err)
 		}
 	case res.Verdict == vFail:

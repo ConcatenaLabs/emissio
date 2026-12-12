@@ -394,6 +394,10 @@ func (a *App) handleTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, back) {
 		return
 	}
+	if user.Held {
+		a.redirect(w, r, back, "", heldText)
+		return
+	}
 	if !task.Active {
 		a.redirect(w, r, back, "", "This task is closed.")
 		return
@@ -496,18 +500,22 @@ func (a *App) handleTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	subID, _ := ins.LastInsertId()
 	switch {
 	case res.Verdict == vPass:
-		// A pass is credited at once, unless the account is held or shares
-		// a signal no reviewer has cleared (autocredit.go).
-		why, err := a.autoApproveSubmission(subID, user.ID, funding)
-		if err != nil {
+		// A pass is credited at once, unless the account has no verified
+		// social account (then it waits for one), is held, shares a signal no
+		// reviewer has cleared, or meets the day's ceiling (autocredit.go).
+		why, credited, err := a.autoApproveSubmission(subID, user.ID, funding)
+		switch {
+		case err != nil:
 			a.serverError(w, err)
-			return
-		}
-		if why != "" {
+		case credited:
+			a.redirect(w, r, back, fmt.Sprintf("Checked and credited: %s SEQ is in your ledger.", formatSEQ(task.Reward)), "")
+		case why == whyUnverified:
+			a.redirect(w, r, back, awaitingText, "")
+		case why == capFullText:
+			a.redirect(w, r, back, "", why)
+		default:
 			a.redirect(w, r, back, "Checked: the evidence passes. A reviewer confirms it before the reward is credited.", "")
-			return
 		}
-		a.redirect(w, r, back, fmt.Sprintf("Checked and credited: %s SEQ is in your ledger.", formatSEQ(task.Reward)), "")
 	case res.Verdict == vWait:
 		a.redirect(w, r, back, fmt.Sprintf("Not there yet: %s. Emissio checks again every few minutes and credits it the moment it passes, for up to %s; you need not submit again.",
 			res.Note, waitText(waitLimit(task.CheckKind))), "")
@@ -773,6 +781,10 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !a.gate(w, r, user, "/account") {
+		return
+	}
+	if user.Held {
+		a.redirect(w, r, "/account", "", heldText)
 		return
 	}
 	platform := r.FormValue("platform")

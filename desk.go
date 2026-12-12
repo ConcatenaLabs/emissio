@@ -210,11 +210,13 @@ type queueItem struct {
 }
 
 type queueData struct {
-	Items  []queueItem
-	Filter string
-	Counts map[string]int
-	Recent []*Submission // automatic approvals, newest first
-	Health []deskLine    // the state of what credits without a person
+	Outside outsideQueue // what waits outside the queue: for verification, and of held accounts
+	Watch   *watchPanel
+	Items   []queueItem
+	Filter  string
+	Counts  map[string]int
+	Recent  []*Submission // automatic approvals, newest first
+	Health  []deskLine    // the state of what credits without a person
 }
 
 // deskLine is a line of the desk's health: Bad when it needs a person.
@@ -291,7 +293,13 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		hrows.Close()
 	}
 	a.withWalletNotes(subs)
+	// The task submissions and verification requests of held accounts are
+	// counted apart (countOutside), not listed: a held account's items are
+	// decided together.
 	for _, s := range subs {
+		if held[s.UserID] {
+			continue
+		}
 		add(queueItem{Kind: "task", ID: s.ID, Title: s.TaskTitle, Detail: s.ChainNote, UserID: s.UserID, Email: s.UserEmail, Held: held[s.UserID], At: s.CreatedAt, Sub: s})
 	}
 	bugs, _ := queryBugs(a.db, "WHERE b.status = 'new' ORDER BY b.id")
@@ -308,6 +316,9 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	verifs, _ := pendingVerifications(a.db)
 	for _, v := range verifs {
+		if held[v.UserID] {
+			continue
+		}
 		add(queueItem{Kind: "verification", ID: v.ID, Title: platformName(v.Platform) + " " + v.Handle, Detail: v.CheckNote, Link: "/admin/verifications", UserID: v.UserID, Email: v.UserEmail, Held: held[v.UserID], At: v.CreatedAt})
 	}
 	rrows, err := a.db.Query(`SELECT r.referee_id, r.referrer_id, u.email, r.note, r.created_at FROM referral_reviews r
@@ -358,6 +369,11 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Recent = rec
 	d.Health = a.deskHealth()
+	if line := a.ceilingLine(); line != nil {
+		d.Health = append([]deskLine{*line}, d.Health...)
+	}
+	d.Outside = countOutside(a.db)
+	d.Watch = a.watch()
 	a.render(w, r, "admin_queue", "Review queue", d)
 }
 

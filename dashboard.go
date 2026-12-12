@@ -16,7 +16,15 @@ type stageProgress struct {
 
 type openTask struct {
 	Task   *Task
-	Status string // "", "pending" or "rejected"
+	Status string // "", "pending", "waiting", "awaiting-verification" or "rejected"
+}
+
+// statusWord is how a page names a submission's status.
+func statusWord(s string) string {
+	if s == statusAwaitingVerification {
+		return "awaiting verification"
+	}
+	return s
 }
 
 type earning struct {
@@ -80,7 +88,7 @@ func loadDashboard(db *sql.DB, userID int64) (*dashboard, error) {
 			switch st {
 			case "approved":
 				d.Stages[i].Done++
-			case "pending", "waiting":
+			case "pending", "waiting", statusAwaitingVerification:
 				d.Stages[i].Pending++
 			}
 		}

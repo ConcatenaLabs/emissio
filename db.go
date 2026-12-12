@@ -341,7 +341,10 @@ func guardCheck(path string, w io.Writer) int {
 	return code
 }
 
-func now() int64 { return time.Now().Unix() }
+func now() int64 { return clock().Unix() }
+
+// clock is the time now() reads: a test moves it to another day.
+var clock = time.Now
 
 type User struct {
 	ID               int64
@@ -590,7 +593,9 @@ func reviewSubmissionTx(tx *sql.Tx, subID int64, approve bool, note string) erro
 	if err != nil {
 		return err
 	}
-	if status != "pending" {
+	// A reviewer may decide a submission that waits for its account's
+	// verification as one in the queue.
+	if status != "pending" && status != statusAwaitingVerification {
 		return fmt.Errorf("submission %d is already %s", subID, status)
 	}
 	newStatus := "rejected"

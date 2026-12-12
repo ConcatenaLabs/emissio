@@ -46,7 +46,7 @@
     <tr><th>#</th><th>Task</th><th>Status</th><th>Check</th><th></th></tr>
     {{range .Data.Subs}}
     <tr><td>{{.ID}}</td><td>{{.TaskTitle}}{{if .Txid}}<div class="mono small">{{short .Txid}}</div>{{end}}</td><td><span class="pill {{.Status}}">{{.Status}}</span></td><td class="small">{{.ChainNote}}{{if .ReviewNote}}<div class="muted">{{.ReviewNote}}</div>{{end}}{{if .Wallet}}<div>{{.Wallet}}</div>{{end}}</td>
-      <td>{{if eq .Status "approved"}}<form method="post" action="{{base}}/admin/submissions/{{.ID}}/revoke" class="inline-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="text" name="note" placeholder="reason" required minlength="8"><button class="btn danger small" type="submit">Revoke</button></form>{{end}}</td></tr>
+      <td>{{if eq .Status "awaiting-verification"}}<form method="post" action="{{base}}/admin/submissions/{{.ID}}/review" class="inline-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/admin/users/{{.UserID}}"><input type="text" name="note" placeholder="Note to the tester"><button class="btn small" name="action" value="approve" type="submit">Approve</button><button class="btn danger small" name="action" value="reject" type="submit">Reject</button></form>{{end}}{{if eq .Status "approved"}}<form method="post" action="{{base}}/admin/submissions/{{.ID}}/revoke" class="inline-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="text" name="note" placeholder="reason" required minlength="8"><button class="btn danger small" type="submit">Revoke</button></form>{{end}}</td></tr>
     {{end}}
   </table></div>
 </div>

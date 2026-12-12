@@ -156,8 +156,9 @@
       {{if eq .Data.Task.CheckKind "wallet-link"}}{{template "connectwallet" .}}{{end}}
       {{template "gatedform" .}}
     {{else}}
-      <p><span class="pill {{.Data.Mine.Status}}">{{.Data.Mine.Status}}</span>
+      <p><span class="pill {{.Data.Mine.Status}}">{{statusword .Data.Mine.Status}}</span>
       {{if .Data.Mine.Txid}}<span class="mono small muted"> txid {{short .Data.Mine.Txid}}</span>{{end}}</p>
+      {{if eq .Data.Mine.Status "awaiting-verification"}}<p class="small">{{template "awaitingline"}}</p>{{end}}
       {{if eq .Data.Mine.Status "pending"}}<p class="muted small">A reviewer will check your evidence. Approved rewards appear on your <a href="{{base}}/account">account</a>.</p>{{end}}
       {{if eq .Data.Mine.Status "waiting"}}<p class="muted small">The evidence has not arrived yet. Emissio checks again every few minutes and credits it the moment it passes; you need not submit again.{{if not .Data.Wallet}} Submitting other evidence below replaces this submission.{{end}}</p>{{end}}
       {{if .Data.Mine.ChainNote}}<p class="muted small">Check: {{.Data.Mine.ChainNote}}</p>{{end}}

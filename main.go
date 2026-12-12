@@ -58,7 +58,14 @@ type Config struct {
 	Wallet         string
 	WalletAssets   []string // assets it may pay in; empty: any it holds
 	WalletDailyCap int64
-	WalletFeeRate  string // reference units per vbyte, converted to the fee asset by the node
+	// AutoDailyCeiling bounds, in whole SEQ, what checks credit without a
+	// person in one UTC day; 0: no ceiling.
+	AutoDailyCeiling int64
+	// The desk's watch panel: a day with more registrations than RegBurst
+	// is marked, and an account credited automatically more than
+	// AutoBurst times within its first 24 hours is listed.
+	RegBurst, AutoBurst int64
+	WalletFeeRate       string // reference units per vbyte, converted to the fee asset by the node
 
 	// Emissio's arca wallet (arcawallet.go): the arca command line and its
 	// directory. Empty: the web wallet tasks that need Emissio as the
@@ -173,6 +180,9 @@ func loadConfig() Config {
 	cfg.PayoutPoll = time.Duration(secs) * time.Second
 	cfg.PayoutLaunchKey = envOr("EMISSIO_PAYOUT_LAUNCH_KEY", "0") == "1"
 	cfg.WalletDailyCap, _ = strconv.ParseInt(envOr("EMISSIO_WALLET_DAILY_CAP", "200"), 10, 64)
+	cfg.AutoDailyCeiling, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_DAILY_CEILING", "2000"), 10, 64)
+	cfg.RegBurst, _ = strconv.ParseInt(envOr("EMISSIO_REG_BURST", "20"), 10, 64)
+	cfg.AutoBurst, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_BURST", "8"), 10, 64)
 	return cfg
 }
 
@@ -232,6 +242,7 @@ func parseTemplates(cfg Config) map[string]*template.Template {
 		"connectors":  func() string { return strings.Join(cfg.Connectors, ",") },
 		"seq":         formatSEQ,
 		"credited":    func(m string) bool { return strings.HasPrefix(m, "Checked and credited") },
+		"statusword":  statusWord,
 		"needsnotes":  needsNotes,
 		"proofrule":   proofRule,
 		"usd":         formatUSD,
@@ -507,6 +518,7 @@ func (a *App) routes() http.Handler {
 
 	mux.HandleFunc("GET /admin", a.admin(a.handleAdminHome))
 	mux.HandleFunc("GET /admin/queue", a.admin(a.handleAdminQueue))
+	mux.HandleFunc("POST /admin/queue/reject-held", a.admin(a.handleAdminRejectHeld))
 	mux.HandleFunc("GET /admin/users/{id}", a.admin(a.handleAdminUser))
 	mux.HandleFunc("POST /admin/users/{id}/hold", a.admin(a.handleAdminHold))
 	mux.HandleFunc("POST /admin/users/{id}/clear-links", a.admin(a.handleAdminClearLinks))
