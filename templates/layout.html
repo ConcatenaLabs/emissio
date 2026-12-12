@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} · Sequentia Emissio</title>
+<title>{{if eq .Title "Sequentia Emissio"}}{{.Title}}{{else}}{{.Title}} · Sequentia Emissio{{end}}</title>
 <meta name="description" content="Emissio is the Sequentia community program: contribute on the testnet, win competitions, report vulnerabilities, and receive Sequence tokens (SEQ) at mainnet launch.">
 <link rel="stylesheet" href="{{base}}/static/style.css">
 <link rel="icon" href="{{base}}/static/sequentia-logo.svg">
