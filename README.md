@@ -8,11 +8,11 @@ It is a single Go binary with embedded templates and SQLite storage (pure Go dri
 
 ## Where this fits in Sequentia
 
-Sequentia is a Bitcoin sidechain for asset tokenization and disintermediated exchanges, built as a fork of Blockstream Elements 23.3.3. Emissio is a supporting service, not part of the protocol: it reads the chain through the block explorer's REST API to check task evidence, reads the public node's peer list, and holds one small testnet wallet of its own to pay testers in the tasks where it is the counterparty.
+Sequentia is a Bitcoin sidechain for asset tokenization and disintermediated exchanges, built as a fork of Blockstream Elements. Emissio is a supporting service, not part of the protocol: it reads the chain through the block explorer's REST API to check task evidence, reads the public node's peer list, and holds one small testnet wallet of its own to pay testers in the tasks where it is the counterparty.
 
 | Repo | One-liner |
 |---|---|
-| [`Sequentia`](https://github.com/ConcatenaLabs/Sequentia) | The Sequentia node (`sequentiad`, a fork of Elements 23.3.3): consensus, anchoring, proof of stake, open fee market, plus the canonical protocol documentation in `doc/sequentia/`. |
+| [`Sequentia`](https://github.com/ConcatenaLabs/Sequentia) | The Sequentia node (`sequentiad`, a fork of Elements): consensus, anchoring, proof of stake, open fee market, plus the canonical protocol documentation in `doc/sequentia/`. |
 | [`sequentia-electrs`](https://github.com/ConcatenaLabs/sequentia-electrs) | The electrs fork: Rust indexer + Esplora REST API for Sequentia and its Bitcoin testnet4 parent chain. |
 | [`emissio`](https://github.com/ConcatenaLabs/emissio) | Emissio: community rewards platform, earning Sequence tokens (SEQ) for testnet contributions. |
 
