@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -157,7 +156,7 @@ func TestHeldAccountAsksForNothing(t *testing.T) {
 	e.post(desk, fmt.Sprintf("/admin/users/%d/hold", h.id), url.Values{"hold": {"1"}, "note": {"one operator"}})
 	want := "This account is held for review. Contact: reviews@example.com"
 	count := func() (n int64) {
-		e.app.db.QueryRow(`SELECT (SELECT COUNT(*) FROM bugs) + (SELECT COUNT(*) FROM reports) + (SELECT COUNT(*) FROM entries)
+		e.app.db.QueryRow(`SELECT (SELECT COUNT(*) FROM bugs WHERE status != 'withheld') + (SELECT COUNT(*) FROM reports) + (SELECT COUNT(*) FROM entries)
 			+ (SELECT COUNT(*) FROM emissio_payments) + (SELECT COUNT(*) FROM arca_codes) + (SELECT COUNT(*) FROM submissions)`).Scan(&n)
 		return
 	}
@@ -181,10 +180,21 @@ func TestHeldAccountAsksForNothing(t *testing.T) {
 			t.Errorf("%s: %q", c.path, m)
 		}
 	}
+	// The wallet's intake answers a held account's code exactly as it
+	// answers another's, and keeps the report out of the queue.
+	other := e.account("notheld")
 	status, out, _ := intake(t, e.srv.URL, "10.0.0.9", "application/json", report("held from the wallet", h.code))
-	if status != http.StatusForbidden || out["error"] != want {
-		t.Errorf("intake: %d %v", status, out)
+	ostatus, oout, _ := intake(t, e.srv.URL, "10.0.0.10", "application/json", report("not held, from the wallet", other.code))
+	if status != ostatus || out["account"] != oout["account"] || len(out) != len(oout) || out["error"] != nil {
+		t.Errorf("intake: held %d %v, another %d %v", status, out, ostatus, oout)
 	}
+	var withheld, queued int64
+	e.app.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND status = 'withheld'", h.id).Scan(&withheld)
+	e.app.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND status = 'new'", h.id).Scan(&queued)
+	if withheld != 1 || queued != 0 {
+		t.Errorf("the held account's report: %d withheld, %d in the queue", withheld, queued)
+	}
+	before++ // the other account's report
 	if after := count(); after != before {
 		t.Fatalf("a held account added %d rows", after-before)
 	}

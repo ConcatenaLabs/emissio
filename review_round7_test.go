@@ -114,6 +114,10 @@ func TestDeployRunsGuardCheck(t *testing.T) {
 	if build < 0 || check < build || install < check || !strings.Contains(s, "guard-check-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio") {
 		t.Fatalf("install-on-box.sh does not run the check between build and install (build %d, check %d, install %d)", build, check, install)
 	}
+	// The X ids are filled after the check and before the install.
+	if fill := strings.Index(s, "backfill-x-ids-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio"); fill < check || fill > install {
+		t.Fatalf("install-on-box.sh does not fill the X ids between the check and the install (check %d, fill %d, install %d)", check, fill, install)
+	}
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("no go on the path to build the binary")

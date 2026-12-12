@@ -6,7 +6,8 @@ package main
 // verification is approved, oldest first, with a capped task's places taken
 // in the order credits are made. A held account adds nothing to the queue,
 // and its pending items are rejected together. The day's automatic credits
-// stop at a ceiling. The honest path is credited exactly as before.
+// are watched by an alarm that holds nothing back. The honest path is
+// credited exactly as before.
 
 import (
 	"fmt"
@@ -31,6 +32,7 @@ type gateEnv struct {
 	ex     *switchExplorer
 	xmu    sync.Mutex
 	xposts map[string]string
+	xBase  string // the stand-in X
 	n      int
 }
 
@@ -61,7 +63,7 @@ func newGateEnv(t *testing.T) *gateEnv {
 	t.Cleanup(x.Close)
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
-	app.cfg.XBase = x.URL
+	app.cfg.XBase, e.xBase = x.URL, x.URL
 	return e
 }
 
@@ -284,6 +286,13 @@ func TestWaitingItemsCreditedWhenReviewerApprovesVerification(t *testing.T) {
 	}
 	var vid int64
 	e.app.db.QueryRow("SELECT id FROM verifications WHERE user_id = ?", a.id).Scan(&vid)
+	// Read without its X account, the row cannot be approved until a
+	// Re-check reads the post again.
+	if m := e.post(desk, fmt.Sprintf("/admin/verifications/%d/review", vid), url.Values{"action": {"approve"}}); m != errXNoID.Error() {
+		t.Fatalf("an approval without the X account's id: %q", m)
+	}
+	e.app.cfg.XBase = e.xBase
+	e.post(desk, fmt.Sprintf("/admin/verifications/%d/review", vid), url.Values{"action": {"recheck"}})
 	e.post(desk, fmt.Sprintf("/admin/verifications/%d/review", vid), url.Values{"action": {"approve"}})
 	if s := e.ledgerSum(a.id, "submission"); s != 40 {
 		t.Fatalf("after the reviewer's approval the tasks credited %d, want 40", s)
