@@ -376,7 +376,13 @@ func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, "/admin/verifications", "", "A Reddit app token was verified at submission; there is nothing to re-check.")
 			return
 		}
-		note := a.verifCheck(platform, handle, evidence, code).Note
+		res := a.verifCheck(platform, handle, evidence, code)
+		note := res.Note
+		// The check names the X account behind the post: kept for a row that
+		// has none, so the approval can match it.
+		if res.XID != "" {
+			a.db.Exec("UPDATE verifications SET x_id = ? WHERE id = ? AND x_id = ''", res.XID, id)
+		}
 		if _, err := a.db.Exec("UPDATE verifications SET check_note = ? WHERE id = ?", note, id); err != nil {
 			a.serverError(w, err)
 			return

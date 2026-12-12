@@ -770,6 +770,9 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, back) {
 		return
 	}
+	if a.refuseHeld(w, r, user, back) {
+		return
+	}
 	if !task.Active || (task.Cap > 0 && task.Awarded >= task.Cap) {
 		a.redirect(w, r, back, "", "This task is closed.")
 		return
@@ -806,6 +809,16 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		a.redirect(w, r, back, "Your receive code from Emissio is below.", "")
 	case "arca-roundtrip", "arca-invoice", "arca-name":
+		// Emissio's wallet pays only a verified account whose wallet link
+		// is approved, not merely stored by its check.
+		if !hasVerified(a.db, user.ID) {
+			a.redirect(w, r, back, "", walletUnverifiedText)
+			return
+		}
+		if !walletLinkApproved(a.db, user.ID) {
+			a.redirect(w, r, back, "", walletLinkUnapprovedText)
+			return
+		}
 		if r.FormValue("renew") == "1" && task.CheckKind != "arca-invoice" {
 			a.renewReturnCode(w, r, user, back, purpose)
 			return

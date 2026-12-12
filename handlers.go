@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -220,9 +221,9 @@ func (a *App) handleHome(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		me := &homeProgress{Balance: bal, Done: dash.Done, Total: dash.Total, HasAddress: u.MainnetAddress != "", Status: dash.Status}
-		// The next task is the first open one not already waiting for review.
+		// The next task is the first open one not already waiting.
 		for i := range dash.Open {
-			if dash.Open[i].Status != "pending" && dash.Open[i].Status != "waiting" {
+			if !waitingStatus(dash.Open[i].Status) {
 				me.Next = &dash.Open[i]
 				break
 			}
@@ -261,7 +262,7 @@ func (a *App) handleTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Done, d.Total, d.Status = dash.Done, dash.Total, dash.Status
 		for i := range dash.Open {
-			if dash.Open[i].Status != "pending" && dash.Open[i].Status != "waiting" {
+			if !waitingStatus(dash.Open[i].Status) {
 				d.Next = &dash.Open[i]
 				break
 			}
@@ -337,6 +338,10 @@ type taskData struct {
 	Wallet   *arcaView
 	Txid     string // a refused txid, put back into the form
 	Closed   bool   // an inactive task: its page says so, with no instructions and no form
+	// The signed-in account: held (its page says so), or with no verified
+	// social account (its page says what that holds back, with the link).
+	Held, Unverified bool
+	Contact          string
 }
 
 func (a *App) handleTask(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +368,10 @@ func (a *App) handleTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.ProofTag = proofTag(user.ClaimCode)
+		d.Held, d.Unverified = user.Held, !hasVerified(a.db, user.ID)
+		if d.Held {
+			d.Contact = a.heldWords()
+		}
 		tag, code = d.ProofTag, user.ClaimCode
 		priceA, rateA = priceText(feeTaskCents("whitelist-fee", tag)), strconv.FormatInt(feeTaskRateFor("whitelist-fee", tag), 10)
 		priceB, rateB = priceText(feeTaskCents("price-server-fee", tag)), strconv.FormatInt(feeTaskRateFor("price-server-fee", tag), 10)
@@ -394,8 +403,7 @@ func (a *App) handleTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, back) {
 		return
 	}
-	if user.Held {
-		a.redirect(w, r, back, "", heldText)
+	if a.refuseHeld(w, r, user, back) {
 		return
 	}
 	if !task.Active {
@@ -502,7 +510,7 @@ func (a *App) handleTaskSubmit(w http.ResponseWriter, r *http.Request) {
 	case res.Verdict == vPass:
 		// A pass is credited at once, unless the account has no verified
 		// social account (then it waits for one), is held, shares a signal no
-		// reviewer has cleared, or meets the day's ceiling (autocredit.go).
+		// reviewer has cleared (autocredit.go), or the task has filled.
 		why, credited, err := a.autoApproveSubmission(subID, user.ID, funding)
 		switch {
 		case err != nil:
@@ -517,8 +525,12 @@ func (a *App) handleTaskSubmit(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, back, "Checked: the evidence passes. A reviewer confirms it before the reward is credited.", "")
 		}
 	case res.Verdict == vWait:
-		a.redirect(w, r, back, fmt.Sprintf("Not there yet: %s. Emissio checks again every few minutes and credits it the moment it passes, for up to %s; you need not submit again.",
-			res.Note, waitText(waitLimit(task.CheckKind))), "")
+		credits := "credits it the moment it passes"
+		if !hasVerified(a.db, user.ID) {
+			credits = "keeps it for your account the moment it passes, to be credited once you link one social account"
+		}
+		a.redirect(w, r, back, fmt.Sprintf("Not there yet: %s. Emissio checks again every few minutes and %s, for up to %s; you need not submit again.",
+			res.Note, credits, waitText(waitLimit(task.CheckKind))), "")
 	default:
 		a.redirect(w, r, back, "Submitted. A reviewer checks this evidence, and the reward is credited once it is approved.", "")
 	}
@@ -595,6 +607,9 @@ func (a *App) handleCompetitionEnter(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, back) {
 		return
 	}
+	if a.refuseHeld(w, r, user, back) {
+		return
+	}
 	if comp.Status != "open" || comp.ClosesAt <= now() {
 		a.redirect(w, r, back, "", "This competition is closed to new entries.")
 		return
@@ -658,6 +673,9 @@ func (a *App) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if a.refuseHeld(w, r, user, "/security") {
+		return
+	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	severity := r.FormValue("severity")
 	bodyText := strings.TrimSpace(r.FormValue("body"))
@@ -703,8 +721,9 @@ type accountData struct {
 	Verifs       []verifRow
 	RedditToken  bool
 	VerifBonus   int64
-	Verified     bool // at least one platform verified: payout-eligible
-	MailOn       bool // this instance confirms email addresses
+	Verified     bool   // at least one platform verified: payout-eligible
+	Held         string // the account is held: what it is told (with the contact); empty otherwise
+	MailOn       bool   // this instance confirms email addresses
 	Dash         *dashboard
 	Share        *shareView
 }
@@ -769,7 +788,7 @@ func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
 		Balance: bal, Ledger: led, Submissions: subs,
 		RefLink:  share.Link,
 		RefCount: refCount, RefBonus: referralBonus, RefThreshold: referralThreshold, RefCap: referralCap,
-		Verifs: vrows, RedditToken: a.cfg.RedditToken != "", VerifBonus: verificationBonus, Verified: verified,
+		Verifs: vrows, RedditToken: a.cfg.RedditToken != "", VerifBonus: verificationBonus, Verified: verified, Held: heldIf(a, user),
 		Payout: a.accountPayoutOf(user), MailOn: a.mailOn(),
 	})
 }
@@ -783,8 +802,7 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, "/account") {
 		return
 	}
-	if user.Held {
-		a.redirect(w, r, "/account", "", heldText)
+	if a.refuseHeld(w, r, user, "/account") {
 		return
 	}
 	platform := r.FormValue("platform")
@@ -871,6 +889,27 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	note := res.Note
+	var xid string
+	if platform == "x" && res.XID != "" {
+		// The X account, not its name, vouches once: one request of an X
+		// account at a time, whichever account it names, from this read
+		// to the approval.
+		xid = res.XID
+		defer a.claims.lock("x-id:" + xid)()
+		if xIDVouches(a.db, xid, 0) != 0 {
+			a.redirect(w, r, "/account", "", xTakenText)
+			return
+		}
+		var live int64
+		if err := a.db.QueryRow(`SELECT COUNT(*) FROM verifications WHERE platform = 'x' AND x_id = ? AND status = 'pending'`, xid).Scan(&live); err != nil {
+			a.serverError(w, err)
+			return
+		}
+		if live > 0 {
+			note = "WARNING: this X account already has a request waiting for another Emissio account; " + note
+			res.Verdict = vReview
+		}
+	}
 	if platform == "x" {
 		// The same post under a different handle in the link is the trick
 		// the reviewer is told to look for; flag it up front.
@@ -890,8 +929,8 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 	// no reviewer has cleared: both are read again inside the approval's
 	// transaction (autocredit.go).
 	a.seen(user.ID, clientIP(r), a.device(w, r))
-	ins, err := a.db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, check_note, created_at)
-		VALUES (?,?,?,?,?,?)`, user.ID, platform, handle, evidence, note, now())
+	ins, err := a.db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, check_note, x_id, created_at)
+		VALUES (?,?,?,?,?,?,?)`, user.ID, platform, handle, evidence, note, xid, now())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			a.redirect(w, r, "/account", "", "You already have a "+platformName(platform)+" verification on file.")
@@ -903,6 +942,10 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 	if res.Verdict == vPass {
 		id, _ := ins.LastInsertId()
 		why, err := a.autoApproveVerification(id, user.ID)
+		if errors.Is(err, errXTaken) {
+			a.redirect(w, r, "/account", "", xTakenText)
+			return
+		}
 		if err == nil && why == "" {
 			a.redirect(w, r, "/account", fmt.Sprintf("Verified: your %s account is linked, and %s SEQ is in your ledger.", platformName(platform), formatSEQ(verificationBonus)), "")
 			return

@@ -238,6 +238,7 @@ func (a *App) deskHealth() []deskLine {
 		{"verifications_telegram_id", "one Telegram account can verify two Emissio accounts if the bot and the form race"},
 		{"verifications_one_live", "an account can hold two live verifications of one platform"},
 		{"arca_codes_paid_leaf", "one coin can be recorded as the payment of two codes"},
+		{"verifications_x_id", "one X account can verify two Emissio accounts if two approvals race"},
 	} {
 		var n int
 		a.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", g.name).Scan(&n)
@@ -258,6 +259,9 @@ func (a *App) deskHealth() []deskLine {
 			}
 		}
 		rows.Close()
+	}
+	if n := xRowsWithoutID(a.db); n > 0 {
+		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id: the same X account renamed can vouch for a second Emissio account, as the id is what a new request is matched on. Run emissio backfill-x-ids.", n), true})
 	}
 	var noID int
 	a.db.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'telegram' AND status = 'verified' AND evidence = ''").Scan(&noID)
@@ -369,7 +373,7 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Recent = rec
 	d.Health = a.deskHealth()
-	if line := a.ceilingLine(); line != nil {
+	if line := a.alarmLine(); line != nil {
 		d.Health = append([]deskLine{*line}, d.Health...)
 	}
 	d.Outside = countOutside(a.db)

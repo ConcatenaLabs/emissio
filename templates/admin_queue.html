@@ -23,7 +23,9 @@
     <p class="small">A held account can submit nothing new. These were filed before it was held. Each account's page lists its items.</p>
     <form method="post" action="{{base}}/admin/queue/reject-held" class="inline-form">
       <input type="hidden" name="csrf" value="{{$.CSRF}}">
-      <input type="hidden" name="expect" value="{{.HeldItems}}">
+      <input type="hidden" name="maxsub" value="{{.HeldMaxSub}}">
+      <input type="hidden" name="maxverif" value="{{.HeldMaxVerif}}">
+      <input type="hidden" name="set" value="{{.HeldSet}}">
       <button class="btn danger small" type="submit">Reject all {{.HeldItems}} items of held accounts</button>
     </form>
   </div>

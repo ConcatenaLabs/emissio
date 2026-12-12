@@ -5,8 +5,8 @@ package main
 // reviewer: the submission waits, and this poller runs the same check again
 // on every waiting submission. When the check passes it is credited through
 // the same boundary as at submission (autocredit.go: an account with no
-// verified social account waits for one; one held, sharing an uncleared
-// signal or past the day's ceiling goes to a reviewer), unless
+// verified social account waits for one; one held or sharing an uncleared
+// signal goes to a reviewer), unless
 // another account has claimed the transaction meanwhile; it is refused if
 // the check now fails for a reason the tester must fix; it goes to the
 // queue at once if the check now says a person must judge it; and it lapses
@@ -34,6 +34,8 @@ type waitingSub struct {
 // startWaitPoller checks waiting submissions again, every waitPoll.
 func (a *App) startWaitPoller() {
 	go func() {
+		// At start: what a stop between a verification and its release left.
+		a.releaseVerified()
 		for {
 			time.Sleep(waitPoll)
 			a.recheckWaiting(time.Now())
@@ -41,8 +43,11 @@ func (a *App) startWaitPoller() {
 	}()
 }
 
-// recheckWaiting runs the check of every waiting submission once.
+// recheckWaiting runs the check of every waiting submission once, then
+// releases what waits for a verification that has been made
+// (releaseVerified).
 func (a *App) recheckWaiting(at time.Time) {
+	defer a.releaseVerified()
 	rows, err := a.db.Query(`SELECT s.id, s.user_id, s.task_id, s.txid, s.notes, t.check_kind, s.created_at
 		FROM submissions s JOIN tasks t ON t.id = s.task_id WHERE s.status = 'waiting' ORDER BY s.id`)
 	if err != nil {

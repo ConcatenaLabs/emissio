@@ -4,22 +4,27 @@ package main
 // person (a task submission that passes at once, one the waiting poller
 // sees pass, one released when its account verifies, a verification that
 // passes) goes through here, and here what a reviewer would weigh is read
-// inside the approval's own transaction: whether an admin holds the
-// account; for a task submission, whether the account has a verified social
-// account at all; whether it shares a network address, a browser or a chain
-// address with another account that no reviewer has cleared; and whether
-// the day's automatic credits have reached their ceiling. A hold, a shared
-// signal or the ceiling leaves the item pending, in the queue. A task
-// submission of an account with no verified social account waits for the
-// account instead (status awaiting-verification, outside the queue) and
-// goes through this boundary again, oldest first, when a verification of
-// the account is approved (creditAwaiting). A clearance is of one signal,
-// between one pair of accounts: this network address, this browser, this
-// chain address. Any other value they come to share is weighed again. The
-// database has one connection (mustOpenDB), so nothing else can write
-// between those reads and the approval: a hold, a shared signal, a capped
-// task's last place or the ceiling that changed while the check was running
-// is honoured.
+// inside the approval's own transaction: for a task submission, whether the
+// capped task has a place left; whether an admin holds the account; for a
+// task submission, whether the account has a verified social account at
+// all; and whether it shares a network address, a browser or a chain
+// address with another account that no reviewer has cleared. A full task
+// rejects the submission. A hold or a shared signal leaves the item
+// pending, in the queue. A task submission of an account with no verified
+// social account waits for the account instead (status
+// awaiting-verification, outside the queue) and goes through this boundary
+// again, oldest first, when a verification of the account is approved
+// (creditAwaiting), and at every pass of the waiting poller for an account
+// that has one (releaseVerified), so no stop or failure between the two
+// strands it. A clearance is of one signal, between one pair of accounts:
+// this network address, this browser, this chain address. Any other value
+// they come to share is weighed again. The database has one connection
+// (mustOpenDB), so nothing else can write between those reads and the
+// approval: a hold, a shared signal or a capped task's last place that
+// changed while the check was running is honoured. No total of a day's
+// credits holds a credit back: what the checks give out is watched
+// (desk_watch.go), and a wrong credit is revoked, but a person made to wait
+// cannot be given the time back.
 
 import (
 	"database/sql"
@@ -148,22 +153,73 @@ func (a *App) fundingOf(kind, txid string, res checkResult) (addrs []string, ok 
 // not in the reviewer's queue; the desk counts it apart.
 const statusAwaitingVerification = "awaiting-verification"
 
-// The reasons whyNotAuto gives that are not the hold or a shared signal.
-const (
-	whyUnverified = "the account has no verified social account"
-	whyCeiling    = "the day's automatic credits reached their ceiling"
-)
+// whyUnverified is the reason whyNotAuto gives that waits for the account,
+// not for a reviewer.
+const whyUnverified = "the account has no verified social account"
 
 // What a person reads. awaitingText answers a passing submission of an
 // account with no verified social account (the task page and the account
-// page add the link to the place it is done); heldText refuses a held
-// account's submission and verification request.
+// page say the same, with the link to the place it is done); heldText
+// refuses whatever a held account asks for, followed by the contact
+// EMISSIO_CONTACT gives (heldWords).
 const (
-	awaitingText = "Checked: the evidence passes. It is credited as soon as you link one social account to this Emissio account."
+	awaitingText = "Checked: the evidence passes. It is credited when you link one social account to this Emissio account (or, if a reviewer must look at it first, when they approve it), as long as the task still has rewards left then; an account held for review is not credited."
 	heldText     = "This account is held for review."
 )
 
-// autoNote is the review note of every automatic credit, which is how a
+// heldWords is what a held account is told, with the site's contact when
+// one is set.
+func (a *App) heldWords() string {
+	if a.cfg.Contact != "" {
+		return heldText + " Contact: " + a.cfg.Contact
+	}
+	return heldText
+}
+
+// heldIf is heldWords for a held account, and empty for any other.
+func heldIf(a *App, user *User) string {
+	if user.Held {
+		return a.heldWords()
+	}
+	return ""
+}
+
+// refuseHeld answers a held account's request with heldWords and says
+// whether it did. Every handler that makes Emissio's wallets pay, issues a
+// code or an invoice, or files something a reviewer must judge asks it.
+func (a *App) refuseHeld(w http.ResponseWriter, r *http.Request, user *User, back string) bool {
+	if !user.Held {
+		return false
+	}
+	a.redirect(w, r, back, "", a.heldWords())
+	return true
+}
+
+// walletUnverifiedText refuses a payment from Emissio's wallets to an
+// account with no verified social account; the task page adds the link.
+const walletUnverifiedText = "Emissio's wallets pay an account once it has one linked social account. Link one on your account page, then ask again."
+
+// walletLinkUnapprovedText refuses a web wallet payment before the
+// account's wallet link is approved.
+const walletLinkUnapprovedText = "Emissio's wallet pays once your Link your web wallet task is approved."
+
+// hasVerified says whether the account has a verified social account.
+func hasVerified(q querier, userID int64) bool {
+	var n int64
+	q.QueryRow("SELECT COUNT(*) FROM verifications WHERE user_id = ? AND status = 'verified'", userID).Scan(&n)
+	return n > 0
+}
+
+// walletLinkApproved says whether the account's Link your web wallet
+// submission is approved: a link its check stored is not enough.
+func walletLinkApproved(q querier, userID int64) bool {
+	var n int64
+	q.QueryRow(`SELECT COUNT(*) FROM submissions s JOIN tasks t ON t.id = s.task_id
+		WHERE s.user_id = ? AND t.check_kind = 'wallet-link' AND s.status = 'approved'`, userID).Scan(&n)
+	return n > 0
+}
+
+// autoNote is the review note, which is how a
 // verification credited without a person is told apart.
 const autoNote = "Checked automatically."
 
@@ -171,14 +227,17 @@ const autoNote = "Checked automatically."
 // to open its transaction: a test holds two credits there at once.
 var creditHook = func() {}
 
+// releaseFault runs inside a waiting item's release, before it commits: a
+// test makes one release fail there.
+var releaseFault = func(subID int64) error { return nil }
+
 // whyNotAuto says, inside the approval's transaction, why an automatic
-// credit of amount whole SEQ must wait: the account is held, or (for a task
-// submission, needsVerified) has no verified social account, or shares a
-// signal no reviewer has cleared, or the credit would take the day's
-// automatic credits past their ceiling. whyUnverified waits for the
-// account's verification; every other reason waits for a reviewer. Empty:
-// nothing stands in the way.
-func (a *App) whyNotAuto(tx *sql.Tx, userID int64, funding []string, amount int64, needsVerified bool) string {
+// credit must wait: the account is held, or (for a task submission,
+// needsVerified) has no verified social account, or shares a signal no
+// reviewer has cleared. whyUnverified waits for the account's verification;
+// every other reason waits for a reviewer. Empty: nothing stands in the
+// way.
+func (a *App) whyNotAuto(tx *sql.Tx, userID int64, funding []string, needsVerified bool) string {
 	var held bool
 	if err := tx.QueryRow("SELECT held FROM users WHERE id = ?", userID).Scan(&held); err != nil {
 		return "the account could not be read"
@@ -198,33 +257,25 @@ func (a *App) whyNotAuto(tx *sql.Tx, userID int64, funding []string, amount int6
 	if sig := unclearedSignals(tx, userID, funding); sig.Any() {
 		return "this account " + sig.Words()
 	}
-	if ceiling := a.cfg.AutoDailyCeiling; ceiling > 0 {
-		day := utcDay(now())
-		given, err := autoCreditedSince(tx, day)
-		if err != nil {
-			return "the day's automatic credits could not be read"
-		}
-		if given+amount > ceiling {
-			tx.Exec("INSERT INTO kv (key, value) VALUES ('auto_ceiling_day', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-				strconv.FormatInt(day, 10))
-			return whyCeiling
-		}
-	}
 	return ""
 }
 
 // utcDay is the start of the UTC day ts falls in.
 func utcDay(ts int64) int64 { return ts - ts%86400 }
 
-// autoCreditedSince sums what was credited without a person since the
-// time given: task submissions approved automatically and verifications
-// approved by their check.
+// autoLedger selects (alias l for the ledger) the rows of automatic credits
+// that still stand: task submissions approved by their check and not
+// revoked, verifications approved by their check, and referral payments
+// made without a reviewer.
+const autoLedger = `((l.kind = 'submission' AND l.ref_id IN (SELECT id FROM submissions WHERE auto = 1 AND status = 'approved'))
+	OR (l.kind = 'verification' AND l.ref_id IN (SELECT id FROM verifications WHERE status = 'verified' AND review_note = '` + autoNote + `'))
+	OR (l.kind IN ('referral', 'referral-welcome') AND l.ref_id NOT IN (SELECT referee_id FROM referral_reviews)))`
+
+// autoCreditedSince sums the automatic credits made since the time given
+// that still stand.
 func autoCreditedSince(q querier, since int64) (int64, error) {
 	var sum int64
-	err := q.QueryRow(`SELECT COALESCE(SUM(l.amount), 0) FROM ledger l WHERE l.created_at >= ? AND (
-		(l.kind = 'submission' AND l.ref_id IN (SELECT id FROM submissions WHERE auto = 1))
-		OR (l.kind = 'verification' AND l.ref_id IN (SELECT id FROM verifications WHERE review_note = ?)))`,
-		since, autoNote).Scan(&sum)
+	err := q.QueryRow(`SELECT COALESCE(SUM(l.amount), 0) FROM ledger l WHERE l.created_at >= ? AND `+autoLedger, since).Scan(&sum)
 	return sum, err
 }
 
@@ -262,26 +313,24 @@ const capFullText = "All rewards for this task were claimed before this submissi
 
 // autoCreditSubmissionTx is autoApproveSubmission inside a caller's
 // transaction, on a submission that is pending. A capped task's places are
-// counted here, in the transaction that inserts the credit, so two credits
+// counted first, in the transaction that inserts the credit, so two credits
 // cannot both take the last place: the place goes to the credit made first,
-// and an item waiting for its account's verification holds none.
+// an item waiting for its account's verification holds none, and one whose
+// task has filled is told so rather than to verify.
 func (a *App) autoCreditSubmissionTx(tx *sql.Tx, subID, userID int64, funding []string) (why string, credited bool, err error) {
-	var taskID, reward, capN, awarded int64
-	if err := tx.QueryRow(`SELECT t.id, t.reward, t.cap,
-		(SELECT COUNT(*) FROM submissions x WHERE x.task_id = t.id AND x.status = 'approved')
-		FROM submissions s JOIN tasks t ON t.id = s.task_id WHERE s.id = ?`, subID).Scan(&taskID, &reward, &capN, &awarded); err != nil {
+	if full, err := taskFullTx(tx, subID); err != nil {
 		return "", false, err
+	} else if full {
+		_, err := tx.Exec("UPDATE submissions SET status = 'rejected', review_note = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'",
+			capFullText, now(), subID)
+		return capFullText, false, err
 	}
-	why = a.whyNotAuto(tx, userID, funding, reward, true)
+	why = a.whyNotAuto(tx, userID, funding, true)
 	switch {
 	case why == whyUnverified:
 		_, err := tx.Exec("UPDATE submissions SET status = ?, chain_note = chain_note || ? WHERE id = ? AND status = 'pending'",
 			statusAwaitingVerification, "; waiting for the account's verification", subID)
 		return why, false, err
-	case capN > 0 && awarded >= capN:
-		_, err := tx.Exec("UPDATE submissions SET status = 'rejected', review_note = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'",
-			capFullText, now(), subID)
-		return capFullText, false, err
 	case why != "":
 		_, err := tx.Exec("UPDATE submissions SET chain_note = chain_note || ? WHERE id = ? AND status = 'pending'",
 			"; waiting for a reviewer: "+why, subID)
@@ -296,19 +345,29 @@ func (a *App) autoCreditSubmissionTx(tx *sql.Tx, subID, userID int64, funding []
 	return "", true, nil
 }
 
+// taskFullTx says whether the capped task of a submission has every place
+// taken, read in the caller's transaction.
+func taskFullTx(tx *sql.Tx, subID int64) (bool, error) {
+	var capN, awarded int64
+	err := tx.QueryRow(`SELECT t.cap, (SELECT COUNT(*) FROM submissions x WHERE x.task_id = t.id AND x.status = 'approved')
+		FROM submissions s JOIN tasks t ON t.id = s.task_id WHERE s.id = ?`, subID).Scan(&capN, &awarded)
+	return capN > 0 && awarded >= capN, err
+}
+
 // creditAwaiting runs every submission of this account that waits for its
 // verification through the boundary again, oldest first, each in its own
 // transaction, then the referrals the credits may qualify. It is called
 // once a verification of the account is approved, automatically or by a
-// reviewer, so the tester never submits again. An item the boundary still
-// holds back is sent on as at submission (to a reviewer, or rejected when
-// the capped task filled meanwhile, with that note); one whose account is
-// somehow still unverified keeps waiting.
-func (a *App) creditAwaiting(userID int64) {
+// reviewer, and by releaseVerified, so the tester never submits again. An
+// item the boundary still holds back is sent on as at submission (to a
+// reviewer, or rejected when the capped task filled meanwhile, with that
+// note); one whose account is somehow still unverified keeps waiting. It
+// says how many items it took out of the wait.
+func (a *App) creditAwaiting(userID int64) int {
 	rows, err := a.db.Query("SELECT id FROM submissions WHERE user_id = ? AND status = ? ORDER BY id", userID, statusAwaitingVerification)
 	if err != nil {
 		log.Printf("awaiting submissions of %d: %v", userID, err)
-		return
+		return 0
 	}
 	var ids []int64
 	for rows.Next() {
@@ -318,19 +377,26 @@ func (a *App) creditAwaiting(userID int64) {
 		}
 	}
 	rows.Close()
+	moved := 0
 	for _, id := range ids {
-		if err := a.creditOneAwaiting(id, userID); err != nil {
+		ok, err := a.creditOneAwaiting(id, userID)
+		if err != nil {
+			// Left waiting: the next pass of the poller takes it again.
 			log.Printf("awaiting submission %d: %v", id, err)
+		}
+		if ok {
+			moved++
 		}
 	}
 	a.processReferrals(userID)
+	return moved
 }
 
-func (a *App) creditOneAwaiting(subID, userID int64) error {
+func (a *App) creditOneAwaiting(subID, userID int64) (moved bool, err error) {
 	creditHook()
 	tx, err := a.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	// Taken out of the wait in the transaction that credits it: an item
@@ -339,15 +405,49 @@ func (a *App) creditOneAwaiting(subID, userID int64) error {
 		chain_note = REPLACE(chain_note, '; waiting for the account''s verification', '')
 		WHERE id = ? AND user_id = ? AND status = ?`, subID, userID, statusAwaitingVerification)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return nil
+		return false, nil
 	}
-	if _, _, err := a.autoCreditSubmissionTx(tx, subID, userID, nil); err != nil {
-		return err
+	why, _, err := a.autoCreditSubmissionTx(tx, subID, userID, nil)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	if err := releaseFault(subID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return why != whyUnverified, nil
+}
+
+// releaseVerified runs creditAwaiting for every account that has a
+// verified social account and submissions still waiting for one: what a
+// stop or a failure between a verification and its release left behind,
+// or a verification made while another build ran. The waiting poller runs
+// it on each pass and once at start.
+func (a *App) releaseVerified() {
+	rows, err := a.db.Query(`SELECT DISTINCT s.user_id FROM submissions s WHERE s.status = ?
+		AND EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified') ORDER BY s.user_id`, statusAwaitingVerification)
+	if err != nil {
+		log.Printf("awaiting submissions: %v", err)
+		return
+	}
+	var users []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			users = append(users, id)
+		}
+	}
+	rows.Close()
+	for _, id := range users {
+		if n := a.creditAwaiting(id); n > 0 {
+			log.Printf("released %d waiting submissions of account %d, whose verification had not released them", n, id)
+		}
+	}
 }
 
 // autoApproveVerification is the same for a verification whose check
@@ -375,9 +475,9 @@ func (a *App) autoApproveVerification(verifID, userID int64) (string, error) {
 // autoApproveVerificationTx is autoApproveVerification inside a caller's
 // transaction, which the caller commits (then running creditAwaiting after
 // a credit) or rolls back. A verification is the gate itself, so only the
-// hold, the shared signals and the ceiling stand in its way.
+// hold and the shared signals stand in its way.
 func (a *App) autoApproveVerificationTx(tx *sql.Tx, verifID, userID int64) (string, error) {
-	if why := a.whyNotAuto(tx, userID, nil, verificationBonus, false); why != "" {
+	if why := a.whyNotAuto(tx, userID, nil, false); why != "" {
 		if _, err := tx.Exec("UPDATE verifications SET check_note = check_note || ? WHERE id = ? AND status = 'pending'",
 			"; waiting for a reviewer: "+why, verifID); err != nil {
 			return "", err
@@ -385,20 +485,6 @@ func (a *App) autoApproveVerificationTx(tx *sql.Tx, verifID, userID int64) (stri
 		return why, nil
 	}
 	return "", reviewVerificationTx(tx, verifID, true, autoNote)
-}
-
-// ceilingHolds says whether the day's automatic credits have met their
-// ceiling today: then a credit waited for a reviewer for it, and the desk
-// says so.
-func (a *App) ceilingHolds() (given int64, holds bool) {
-	if a.cfg.AutoDailyCeiling <= 0 {
-		return 0, false
-	}
-	day := utcDay(now())
-	given, _ = autoCreditedSince(a.db, day)
-	var hit string
-	a.db.QueryRow("SELECT value FROM kv WHERE key = 'auto_ceiling_day'").Scan(&hit)
-	return given, hit == strconv.FormatInt(day, 10)
 }
 
 // handleAdminClearLinks records a reviewer's judgment that what this

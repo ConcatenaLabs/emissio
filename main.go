@@ -58,9 +58,12 @@ type Config struct {
 	Wallet         string
 	WalletAssets   []string // assets it may pay in; empty: any it holds
 	WalletDailyCap int64
-	// AutoDailyCeiling bounds, in whole SEQ, what checks credit without a
-	// person in one UTC day; 0: no ceiling.
-	AutoDailyCeiling int64
+	// AutoDailyAlarm is the whole SEQ of automatic credits in one UTC day
+	// past which the desk raises an alarm; 0: none. It holds nothing back.
+	AutoDailyAlarm int64
+	// Contact is how a held account may ask about its hold, shown as
+	// given; empty: the refusal stands alone.
+	Contact string
 	// The desk's watch panel: a day with more registrations than RegBurst
 	// is marked, and an account credited automatically more than
 	// AutoBurst times within its first 24 hours is listed.
@@ -180,7 +183,8 @@ func loadConfig() Config {
 	cfg.PayoutPoll = time.Duration(secs) * time.Second
 	cfg.PayoutLaunchKey = envOr("EMISSIO_PAYOUT_LAUNCH_KEY", "0") == "1"
 	cfg.WalletDailyCap, _ = strconv.ParseInt(envOr("EMISSIO_WALLET_DAILY_CAP", "200"), 10, 64)
-	cfg.AutoDailyCeiling, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_DAILY_CEILING", "2000"), 10, 64)
+	cfg.AutoDailyAlarm, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_DAILY_ALARM", "2000"), 10, 64)
+	cfg.Contact = strings.TrimSpace(envOr("EMISSIO_CONTACT", ""))
 	cfg.RegBurst, _ = strconv.ParseInt(envOr("EMISSIO_REG_BURST", "20"), 10, 64)
 	cfg.AutoBurst, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_BURST", "8"), 10, 64)
 	return cfg
@@ -411,7 +415,7 @@ func main() {
 	seedDB(db)
 
 	if len(os.Args) > 1 {
-		runCommand(db, os.Args[1:])
+		runCommand(db, cfg, os.Args[1:])
 		return
 	}
 
@@ -431,8 +435,12 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
-func runCommand(db *sql.DB, args []string) {
+func runCommand(db *sql.DB, cfg Config, args []string) {
 	switch args[0] {
+	case "backfill-x-ids":
+		// Run once on a database that holds X verifications made before
+		// the X account's id was kept (xid.go), as the service's user.
+		backfillXIDs(db, cfg.XBase, os.Stdout)
 	case "createadmin":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: emissio createadmin <email>  (password read from stdin)")

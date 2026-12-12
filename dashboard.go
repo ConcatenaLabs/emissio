@@ -19,6 +19,13 @@ type openTask struct {
 	Status string // "", "pending", "waiting", "awaiting-verification" or "rejected"
 }
 
+// waitingStatus says whether a submission in this status waits for
+// something (a reviewer, its evidence, its account's verification), so
+// that its task is not the next one to do.
+func waitingStatus(s string) bool {
+	return s == "pending" || s == "waiting" || s == statusAwaitingVerification
+}
+
 // statusWord is how a page names a submission's status.
 func statusWord(s string) string {
 	if s == statusAwaitingVerification {

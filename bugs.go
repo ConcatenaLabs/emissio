@@ -362,6 +362,9 @@ func (a *App) handleBugSubmit(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, "/bugs") {
 		return
 	}
+	if a.refuseHeld(w, r, user, "/bugs") {
+		return
+	}
 	surface := r.FormValue("surface")
 	known := false
 	for _, s := range bugSurfaces {
@@ -594,7 +597,14 @@ func (a *App) handleIntake(w http.ResponseWriter, r *http.Request) {
 	var userID int64
 	if code != "" {
 		account = "unknown"
-		if claimCodeRe.MatchString(code) && a.db.QueryRow("SELECT id FROM users WHERE claim_code = ?", code).Scan(&userID) == nil {
+		var held bool
+		if claimCodeRe.MatchString(code) && a.db.QueryRow("SELECT id, held FROM users WHERE claim_code = ?", code).Scan(&userID, &held) == nil {
+			if held {
+				// A held account files nothing a reviewer must judge, from
+				// the wallet as from the form.
+				fail(http.StatusForbidden, a.heldWords())
+				return
+			}
 			if ok, wait := a.intakeCodeLimit.allow(code, at); !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 				fail(http.StatusTooManyRequests, "Too many reports from here. Try again later.")

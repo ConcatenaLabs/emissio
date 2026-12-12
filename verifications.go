@@ -87,8 +87,10 @@ func verificationsOf(db *sql.DB, userID int64) ([]*Verification, error) {
 	return queryVerifications(db, "WHERE v.user_id = ?", userID)
 }
 
+// pendingVerifications lists the queue's verification requests, a held
+// account's left out before the limit (the desk counts them apart).
 func pendingVerifications(db *sql.DB) ([]*Verification, error) {
-	return queryVerifications(db, "WHERE v.status = 'pending'")
+	return queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0")
 }
 
 func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification, error) {
@@ -140,6 +142,15 @@ func reviewVerificationTx(tx *sql.Tx, verifID int64, approve bool, note string) 
 	}
 	newStatus := "rejected"
 	if approve {
+		// An X account vouches for one Emissio account, read here, in the
+		// approval's transaction (verifications_x_id is the second guard).
+		var xid string
+		if platform == "x" {
+			tx.QueryRow("SELECT x_id FROM verifications WHERE id = ?", verifID).Scan(&xid)
+			if xIDVouches(tx, xid, verifID) != 0 {
+				return errXTaken
+			}
+		}
 		newStatus = "verified"
 		_, err = tx.Exec("INSERT INTO ledger (user_id, amount, kind, ref_id, note, created_at) VALUES (?,?,?,?,?,?)",
 			userID, verificationBonus, "verification", verifID, "Verified "+platformName(platform)+" account", now())
@@ -390,37 +401,12 @@ func xToken(postID string) string {
 // renders embedded posts: the author must be the handle from the link (X
 // shows a post under any handle in the URL, so this is the check that
 // stops someone claiming another person's account), the text must contain
-// the account code, and the author's id gives the account age.
+// the account code, and the author's id gives the account age and is the
+// account the verification is keyed on (xid.go), whatever its name.
 func checkX(base, handle, postID, claimCode string) checkResult {
-	req, err := http.NewRequest("GET", strings.TrimRight(base, "/")+"/tweet-result?id="+postID+"&token="+xToken(postID)+"&lang=en", nil)
-	if err != nil {
-		return unavailable("check failed; manual review")
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; emissio-verifier/1.0; sequentiatestnet.com)")
-	resp, err := verifClient.Do(req)
-	if err != nil {
-		return unavailable("x unreachable; manual review")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return fail("post NOT FOUND (deleted, protected account, or wrong link)")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return unavailable("x returned HTTP %d; manual review", resp.StatusCode)
-	}
-	var post struct {
-		Type string `json:"__typename"`
-		Text string `json:"text"`
-		User struct {
-			ScreenName string `json:"screen_name"`
-			ID         string `json:"id_str"`
-		} `json:"user"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&post); err != nil {
-		return unavailable("x response unreadable; manual review")
-	}
-	if post.Type != "Tweet" || post.User.ScreenName == "" {
-		return fail("post unavailable (deleted, protected account, or wrong link)")
+	post, res, ok := fetchXPost(base, postID)
+	if !ok {
+		return res
 	}
 	if !strings.EqualFold(post.User.ScreenName, handle) {
 		return fail("post is by @%s, NOT @%s: someone else's post", post.User.ScreenName, handle)
@@ -442,7 +428,45 @@ func checkX(base, handle, postID, claimCode string) checkResult {
 	if !strings.Contains(post.Text, claimCode) {
 		return fail("code NOT found in the post; %s", note)
 	}
-	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age}
+	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age, XID: post.User.ID}
+}
+
+// xPost is what X's embedded-post endpoint says of a post.
+type xPost struct {
+	Type string `json:"__typename"`
+	Text string `json:"text"`
+	User struct {
+		ScreenName string `json:"screen_name"`
+		ID         string `json:"id_str"`
+	} `json:"user"`
+}
+
+// fetchXPost reads a post from X's embedded-post endpoint. ok is false when
+// there is no post to judge; res then says why, as the check's verdict.
+func fetchXPost(base, postID string) (post xPost, res checkResult, ok bool) {
+	req, err := http.NewRequest("GET", strings.TrimRight(base, "/")+"/tweet-result?id="+postID+"&token="+xToken(postID)+"&lang=en", nil)
+	if err != nil {
+		return post, unavailable("check failed; manual review"), false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; emissio-verifier/1.0; sequentiatestnet.com)")
+	resp, err := verifClient.Do(req)
+	if err != nil {
+		return post, unavailable("x unreachable; manual review"), false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return post, fail("post NOT FOUND (deleted, protected account, or wrong link)"), false
+	}
+	if resp.StatusCode != http.StatusOK {
+		return post, unavailable("x returned HTTP %d; manual review", resp.StatusCode), false
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&post); err != nil {
+		return post, unavailable("x response unreadable; manual review"), false
+	}
+	if post.Type != "Tweet" || post.User.ScreenName == "" {
+		return post, fail("post unavailable (deleted, protected account, or wrong link)"), false
+	}
+	return post, checkResult{}, true
 }
 
 // Reddit ownership tokens. Reddit blocks unauthenticated reads and will not

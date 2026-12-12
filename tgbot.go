@@ -612,7 +612,7 @@ func tgWords(kind string, o *tgOutcome) string {
 		// the Telegram account that verified it "taken" for another code),
 		// or whether it is verified by another Telegram account or its email
 		// is unconfirmed ("blocked").
-		return fmt.Sprintf("Received. If the Emissio account with code %s can take this Telegram account, it is linked now, with %s SEQ in its ledger. If a person must look first, only the account's owner can ask for that: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day. The account page shows which.", o.Code, formatSEQ(verificationBonus), o.name())
+		return fmt.Sprintf("Received. If the Emissio account with code %s can take this Telegram account, it is linked now, with %s SEQ in its ledger. If a person must look first, only the account's owner can ask for that, from the Emissio account page, which shows which happened and whether the account can ask: under Verified accounts, Telegram, enter %s and press Request verification, within a day.", o.Code, formatSEQ(verificationBonus), o.name())
 	case "pending":
 		return "Received. A reviewer confirms this verification before it counts; the Emissio account page shows when that is done."
 	case "form":
@@ -655,6 +655,12 @@ func (a *App) verifyTelegramForm(w http.ResponseWriter, r *http.Request, user *U
 	}
 	a.seen(user.ID, clientIP(r), a.device(w, r))
 	o := a.tgVerify(user, s, true)
+	// The owner is waiting on this page: the submissions the verification
+	// releases are credited before it answers, so the page it lands on
+	// shows them.
+	if o.credited {
+		tgCreditWork(a, user.ID)
+	}
 	switch o.Kind {
 	case "verified":
 		a.redirect(w, r, "/account", fmt.Sprintf("Verified: your Telegram account is linked, and %s SEQ is in your ledger.", formatSEQ(verificationBonus)), "")
@@ -668,9 +674,6 @@ func (a *App) verifyTelegramForm(w http.ResponseWriter, r *http.Request, user *U
 		a.redirect(w, r, "/account", "", fmt.Sprintf("Not verified: that Telegram account looks under %d years old (made about %s).", verifMinAgeYears, o.Created.Format("January 2006")))
 	default:
 		a.redirect(w, r, "/account", "", "Emissio could not take this just now. Try again in a few minutes.")
-	}
-	if o.credited {
-		tgCreditWork(a, user.ID)
 	}
 }
 
