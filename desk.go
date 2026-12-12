@@ -207,16 +207,21 @@ type queueItem struct {
 	Signals signals
 	At      int64
 	Sub     *Submission // task evidence, reviewed in place
+	CSRF    string      // the page's form token, for the forms in place
 }
 
 type queueData struct {
 	Outside outsideQueue // what waits outside the queue: for verification, and of held accounts
 	Watch   *watchPanel
 	Items   []queueItem
-	Filter  string
-	Counts  map[string]int
-	Recent  []*Submission // automatic approvals, newest first
-	Health  []deskLine    // the state of what credits without a person
+	// Apart: tasks, bug reports and entries of accounts with no verified
+	// social account, and wallet reports with no account (ApartNoAccount).
+	Apart          []queueItem
+	ApartNoAccount int
+	Filter         string
+	Counts         map[string]int
+	Recent         []*Submission // automatic approvals, newest first
+	Health         []deskLine    // the state of what credits without a person
 }
 
 // deskLine is a line of the desk's health: Bad when it needs a person.
@@ -261,7 +266,7 @@ func (a *App) deskHealth() []deskLine {
 		rows.Close()
 	}
 	if n := xRowsWithoutID(a.db); n > 0 {
-		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id: the same X account renamed can vouch for a second Emissio account, as the id is what a new request is matched on. Run emissio backfill-x-ids.", n), true})
+		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id, so a new X account cannot be told apart from them: until none is left, every new X verification waits for a reviewer. emissio backfill-x-ids reads the ids from the posts; a row it cannot fill (its post gone, or its X account already vouching for another row) is withdrawn from its account's page.", n), true})
 	}
 	var noID int
 	a.db.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'telegram' AND status = 'verified' AND evidence = ''").Scan(&noID)
@@ -274,7 +279,32 @@ func (a *App) deskHealth() []deskLine {
 func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("kind")
 	d := queueData{Filter: filter, Counts: map[string]int{}}
+	// What an account with no verified social account (or a wallet report
+	// with no account) leaves for a reviewer is listed apart, below the
+	// queue: it is not refused, but it does not push the rest out of sight.
+	// Verifications, which are how an account becomes verified, and
+	// security reports, which must never be buried, stay in the queue.
+	verified := map[int64]bool{}
+	if vrows, err := a.db.Query("SELECT DISTINCT user_id FROM verifications WHERE status = 'verified'"); err == nil {
+		for vrows.Next() {
+			var id int64
+			if vrows.Scan(&id) == nil {
+				verified[id] = true
+			}
+		}
+		vrows.Close()
+	}
+	_, token, _ := a.currentUser(r)
 	add := func(it queueItem) {
+		it.CSRF = csrfToken(token)
+		if (it.Kind == "task" || it.Kind == "bug" || it.Kind == "entry") && !verified[it.UserID] {
+			it.Signals = signalsOf(a.db, it.UserID)
+			d.Apart = append(d.Apart, it)
+			if it.UserID == 0 {
+				d.ApartNoAccount++
+			}
+			return
+		}
 		d.Counts[it.Kind]++
 		if filter == "" || filter == it.Kind {
 			it.Signals = signalsOf(a.db, it.UserID)
@@ -314,7 +344,7 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		add(queueItem{Kind: "bug", ID: b.ID, Title: b.Title, Detail: src, Link: fmt.Sprintf("/admin/bugs/%d", b.ID), UserID: b.UserID, Email: b.UserEmail, Held: held[b.UserID], At: b.CreatedAt})
 	}
-	reps, _ := queryReports(a.db, "WHERE r.status = 'new'")
+	reps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0")
 	for _, rp := range reps {
 		add(queueItem{Kind: "security", ID: rp.ID, Title: rp.Title, Detail: "claimed " + rp.Severity + "; " + rp.CheckNote, Link: fmt.Sprintf("/admin/reports/%d", rp.ID), UserID: rp.UserID, Email: rp.UserEmail, Held: held[rp.UserID], At: rp.CreatedAt})
 	}
@@ -357,14 +387,20 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		JOIN competitions c ON c.id = e.comp_id JOIN users u ON u.id = e.user_id
 		WHERE e.place = 0 AND c.status != 'awarded' AND c.closes_at <= ? ORDER BY e.id`, now())
 	if err == nil {
+		// Read whole before any is added: add reads the database, which
+		// has one connection, held by these rows until they are closed.
+		var entries []queueItem
 		for erows.Next() {
 			var it queueItem
 			var title, slug, link string
 			erows.Scan(&it.ID, &it.UserID, &it.Email, &title, &slug, &link, &it.Detail, &it.At)
 			it.Kind, it.Title, it.Link, it.Held = "entry", title+": "+link, "/admin/competitions/"+slug, held[it.UserID]
-			add(it)
+			entries = append(entries, it)
 		}
 		erows.Close()
+		for _, it := range entries {
+			add(it)
+		}
 	}
 	rec, err := querySubmissions(a.db, "WHERE s.auto = 1 AND s.status = 'approved' ORDER BY s.reviewed_at DESC LIMIT 50")
 	if err != nil {
