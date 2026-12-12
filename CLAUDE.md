@@ -51,7 +51,8 @@ that must not regress:
 - **A credit lands inside the same transaction as the status change it follows**, and partial
   unique indexes on `(kind, ref_id)` are what make double credits impossible — one credit per
   submission, entry, report, verification and referral. One txid can only ever be evidence for one
-  account, and a social account can vouch for exactly one Emissio account, ever. If you touch the
+  account, and a social account can vouch for exactly one Emissio account, ever: keyed on what
+  the platform cannot change (Telegram's and X's numeric ids, Reddit's username). If you touch the
   credit paths, keep the guard in the schema rather than moving it into application code.
 - **A submission's claim is one step.** Between the queries that an account's task and a txid
   are unclaimed and the insert, the evidence check waits on the explorer; `claimLocks`
@@ -90,9 +91,10 @@ Keep it that way.
   at once. Never route a check's failure to a reviewer.
 - **A passing check credits through `autocredit.go`, and nothing else credits automatically**
   (a referral payment included).
-  It reads the hold, the account's verification, the uncleared shared signals, the capped task's
-  places and the day's ceiling (`EMISSIO_AUTO_DAILY_CEILING`) inside the approval's transaction,
-  so a hold, a link or a place taken while a check runs counts. That boundary, the registration limits
+  It reads the capped task's places, the hold, the account's verification and the uncleared
+  shared signals inside the approval's transaction, so a hold, a link or a place taken while a
+  check runs counts. No day's total holds a credit back: a person made to wait cannot be given the
+  time back, a wrong credit can be revoked, so the desk raises an alarm instead. That boundary, the registration limits
   and the email gate are what stand between a farm and the ledger: a new automatic credit path
   goes through it, never around it. The database has one connection, so code inside that
   transaction queries through the transaction, never through `a.db` (it would deadlock).
