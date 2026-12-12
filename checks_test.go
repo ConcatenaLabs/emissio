@@ -316,6 +316,7 @@ func TestSubmitVerdicts(t *testing.T) {
 	explorer := fakeExplorer(t, txs, nil, nil)
 	defer explorer.Close()
 	app, srv, client := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	register(t, client, srv.URL, "auto@example.com")
@@ -367,13 +368,25 @@ func TestSubmitVerdicts(t *testing.T) {
 	if bal != 10 || auto != 1 {
 		t.Fatalf("balance %d auto %d", bal, auto)
 	}
-	// A held account's passing evidence waits for a reviewer.
+	// A held account submits nothing.
 	app.db.Exec("UPDATE users SET held = 1")
 	app.db.Exec("UPDATE tasks SET check_kind = 'first-transaction' WHERE slug = 'anchor-lookup'")
+	var before, after int
+	app.db.QueryRow("SELECT COUNT(*) FROM submissions").Scan(&before)
+	if q := submit("anchor-lookup", good, url.Values{"notes": {"x"}}); !strings.Contains(q, url.QueryEscape(heldText)) {
+		t.Fatalf("held account: %s", q)
+	}
+	app.db.QueryRow("SELECT COUNT(*) FROM submissions").Scan(&after)
+	if after != before {
+		t.Fatal("a held account's submission was stored")
+	}
+	// Passing evidence past the day's ceiling waits for a reviewer.
+	app.db.Exec("UPDATE users SET held = 0")
+	app.cfg.AutoDailyCeiling = 1
 	submit("anchor-lookup", good, url.Values{"notes": {"x"}})
 	app.db.QueryRow("SELECT status FROM submissions ORDER BY id DESC LIMIT 1").Scan(&status)
 	if status != "pending" {
-		t.Fatalf("held account: %s", status)
+		t.Fatalf("past the ceiling: %s", status)
 	}
 	// The dashboard shows the progress, the open tasks, the earnings and the reports.
 	postBug(t, client, srv.URL, csrf, map[string]string{"surface": "faucet", "title": "Claim page hangs", "steps": "claim twice", "actual": "spinner"}, nil)

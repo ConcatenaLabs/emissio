@@ -83,6 +83,7 @@ func TestWaitingSubmissions(t *testing.T) {
 	explorer := httptest.NewServer(ex)
 	defer explorer.Close()
 	app, srv, client := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	register(t, client, srv.URL, "wait@example.com")
@@ -336,12 +337,15 @@ func TestVerificationsDecidedByTheCheck(t *testing.T) {
 	if s, _ := status("dave@example.com"); s != "" {
 		t.Fatalf("a refused verification was stored: %s", s)
 	}
-	// A held account's clean check waits for a reviewer.
+	// A held account's request is refused before any check: it adds
+	// nothing to the queue.
 	app.db.Exec("UPDATE users SET held = 1 WHERE email = 'dave@example.com'")
 	x2 := fakeX(t, map[string]string{"11006": post("dave_x", old, "me "+codes["dave@example.com"])})
 	app.cfg.XBase = x2.URL
-	verify(dave, csrfD, "10.1.0.4", "https://x.com/dave_x/status/11006")
-	if s, _ := status("dave@example.com"); s != "pending" {
+	if m := verify(dave, csrfD, "10.1.0.4", "https://x.com/dave_x/status/11006"); m != heldText {
+		t.Fatalf("held: %q", m)
+	}
+	if s, _ := status("dave@example.com"); s != "" {
 		t.Fatalf("held: %s", s)
 	}
 }

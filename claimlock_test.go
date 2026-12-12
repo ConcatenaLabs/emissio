@@ -84,6 +84,7 @@ func TestConcurrentTxidClaim(t *testing.T) {
 		vout(atoms(tagA), policy, "v0_p2wpkh"), vout(atoms(tagB), policy, "v0_p2wpkh"), vout(41, policy, "fee")}, true)}
 	explorer, arrived := heldExplorer(t, txs, 2)
 	app, srv, _ := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	a := newTester(t, app, srv.URL, "a@example.com", codeA)
@@ -128,6 +129,7 @@ func TestConcurrentTaskClaim(t *testing.T) {
 	}
 	explorer, _ := heldExplorer(t, txs, 2)
 	app, srv, _ := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	te := newTester(t, app, srv.URL, "twice@example.com", code)
@@ -165,6 +167,7 @@ func TestClaimLockKeepsWhatIsAllowed(t *testing.T) {
 	// accounts' submissions of different txids run at the same time.
 	explorer, arrived := heldExplorer(t, txs, 2)
 	app, srv, _ := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	a := newTester(t, app, srv.URL, "own@example.com", codeA)

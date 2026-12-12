@@ -251,6 +251,7 @@ func TestSignalsAtTheCredit(t *testing.T) {
 			explorer := httptest.NewServer(ex)
 			defer explorer.Close()
 			app, srv, client := newTestServer(t)
+			everyAccountVerified(t, app) // automatic credit needs a verified social account
 			app.cfg.EsploraURL, app.cfg.PolicyAsset = explorer.URL, policy
 			register(t, client, srv.URL, "me@example.com")
 			app.db.Exec("UPDATE users SET claim_code = ? WHERE email = 'me@example.com'", code)
@@ -379,6 +380,7 @@ func TestWaitingCannotSquatATxid(t *testing.T) {
 	explorer := httptest.NewServer(ex)
 	defer explorer.Close()
 	app, srv, _ := newTestServer(t)
+	everyAccountVerified(t, app) // automatic credit needs a verified social account
 	app.cfg.EsploraURL = explorer.URL
 	app.cfg.PolicyAsset = policy
 	owner := tester{client: &http.Client{Jar: newJar(), Transport: fromIP("10.6.0.1")}}

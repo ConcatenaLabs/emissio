@@ -59,6 +59,7 @@ func TestClearanceCoversOnlyTheSignalsJudged(t *testing.T) {
 			explorer := httptest.NewServer(ex)
 			defer explorer.Close()
 			app, srv, _ := newTestServer(t)
+			everyAccountVerified(t, app) // automatic credit needs a verified social account
 			app.cfg.EsploraURL, app.cfg.PolicyAsset = explorer.URL, policy
 			b := &http.Client{Jar: newJar(), Transport: fromIP("10.81.0.1")}
 			register(t, b, srv.URL, "b@example.com")
@@ -146,6 +147,7 @@ func TestFundingComesFromTheCheckedTransaction(t *testing.T) {
 			}))
 			defer explorer.Close()
 			app, srv, _ := newTestServer(t)
+			everyAccountVerified(t, app) // automatic credit needs a verified social account
 			app.cfg.EsploraURL, app.cfg.PolicyAsset = explorer.URL, policy
 			c := &http.Client{Jar: newJar(), Transport: fromIP("10.93.0.1")}
 			register(t, c, srv.URL, "f@example.com")
