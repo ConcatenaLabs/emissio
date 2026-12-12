@@ -51,6 +51,20 @@
   </table></div>
 </div>
 
+{{if .Data.Verifs}}
+<div class="section">
+  <h2>Verified accounts</h2>
+  <div class="table-scroll"><table class="table">
+    <tr><th>#</th><th>Platform</th><th>Status</th><th>Check</th><th></th></tr>
+    {{range .Data.Verifs}}
+    <tr><td>{{.ID}}</td><td>{{platformname .Platform}} {{.Handle}}{{if .XID}}<div class="mono small">X account {{.XID}}</div>{{else if eq .Platform "x"}}<div class="small">no X account id</div>{{end}}</td><td><span class="pill {{if eq .Status "verified"}}approved{{else}}{{.Status}}{{end}}">{{.Status}}</span></td><td class="small">{{.CheckNote}}{{if .ReviewNote}}<div class="muted">{{.ReviewNote}}</div>{{end}}</td>
+      <td>{{if eq .Status "verified"}}<form method="post" action="{{base}}/admin/verifications/{{.ID}}/withdraw" class="inline-form"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/admin/users/{{.UserID}}"><input type="text" name="note" placeholder="why it is withdrawn (the account reads it)" required minlength="8"><button class="btn danger small" type="submit">Withdraw</button></form>{{end}}</td></tr>
+    {{end}}
+  </table></div>
+  <p class="small muted">Withdrawing a verification rejects it and revokes its bonus with a ledger entry the account sees. Credits already made stay; revoke them one by one if they should go too. An account left with no verified social account has its next automatic credits wait again.</p>
+</div>
+{{end}}
+
 {{if .Data.Bugs}}<div class="section"><h2>Bug reports</h2>{{template "bugtable" .Data.Bugs}}</div>{{end}}
 
 <div class="section">

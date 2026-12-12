@@ -242,15 +242,16 @@ func NewApp(cfg Config, db *sql.DB) *App {
 
 func parseTemplates(cfg Config) map[string]*template.Template {
 	funcs := template.FuncMap{
-		"base":        func() string { return cfg.BasePath },
-		"connectors":  func() string { return strings.Join(cfg.Connectors, ",") },
-		"seq":         formatSEQ,
-		"credited":    func(m string) bool { return strings.HasPrefix(m, "Checked and credited") },
-		"statusword":  statusWord,
-		"needsnotes":  needsNotes,
-		"proofrule":   proofRule,
-		"usd":         formatUSD,
-		"launchprice": func() string { return strconv.FormatFloat(launchPriceUSD, 'f', -1, 64) },
+		"base":         func() string { return cfg.BasePath },
+		"connectors":   func() string { return strings.Join(cfg.Connectors, ",") },
+		"seq":          formatSEQ,
+		"credited":     func(m string) bool { return strings.HasPrefix(m, "Checked and credited") },
+		"statusword":   statusWord,
+		"platformname": platformName,
+		"needsnotes":   needsNotes,
+		"proofrule":    proofRule,
+		"usd":          formatUSD,
+		"launchprice":  func() string { return strconv.FormatFloat(launchPriceUSD, 'f', -1, 64) },
 		"date": func(ts int64) string {
 			if ts == 0 {
 				return ""
@@ -550,6 +551,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /admin/bugs/{id}/review", a.admin(a.handleAdminBugReview))
 	mux.HandleFunc("GET /admin/verifications", a.admin(a.handleAdminVerifications))
 	mux.HandleFunc("POST /admin/verifications/{id}/review", a.admin(a.handleAdminVerifyReview))
+	mux.HandleFunc("POST /admin/verifications/{id}/withdraw", a.admin(a.handleAdminWithdrawVerification))
 	mux.HandleFunc("GET /admin/users", a.admin(a.handleAdminUsers))
 	mux.HandleFunc("POST /admin/adjust", a.admin(a.handleAdminAdjust))
 	mux.HandleFunc("POST /admin/users/{id}/reset-link", a.admin(a.handleAdminResetLink))

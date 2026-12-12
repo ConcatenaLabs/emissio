@@ -115,14 +115,22 @@ func countOutside(q querier) outsideQueue {
 	var o outsideQueue
 	q.QueryRow("SELECT COUNT(*), COUNT(DISTINCT user_id) FROM submissions WHERE status = ? AND user_id NOT IN (SELECT id FROM users WHERE held = 1)",
 		statusAwaitingVerification).Scan(&o.AwaitItems, &o.AwaitAccounts)
-	q.QueryRow("SELECT COUNT(*) FROM submissions WHERE " + heldSubsWhere).Scan(&o.HeldSubs)
-	q.QueryRow("SELECT COUNT(*) FROM verifications WHERE " + heldVerifsWhere).Scan(&o.HeldVerifs)
-	q.QueryRow(`SELECT COUNT(*) FROM (SELECT user_id FROM submissions WHERE ` + heldSubsWhere + `
-		UNION SELECT user_id FROM verifications WHERE ` + heldVerifsWhere + `)`).Scan(&o.HeldAccounts)
-	o.HeldItems = o.HeldSubs + o.HeldVerifs
-	q.QueryRow("SELECT COALESCE(MAX(id), 0) FROM submissions WHERE " + heldSubsWhere).Scan(&o.HeldMaxSub)
-	q.QueryRow("SELECT COALESCE(MAX(id), 0) FROM verifications WHERE " + heldVerifsWhere).Scan(&o.HeldMaxVerif)
-	items, _ := heldItemsUpTo(q, o.HeldMaxSub, o.HeldMaxVerif)
+	// The held items' counts, highest ids and digest all come from one
+	// read, so the button's count is the set its form names.
+	const unbounded = int64(1) << 62
+	items, _ := heldItemsUpTo(q, unbounded, unbounded)
+	accounts := map[int64]bool{}
+	for _, it := range items {
+		accounts[it.user] = true
+		if it.kind == "submission" {
+			o.HeldSubs++
+			o.HeldMaxSub = max(o.HeldMaxSub, it.id)
+		} else {
+			o.HeldVerifs++
+			o.HeldMaxVerif = max(o.HeldMaxVerif, it.id)
+		}
+	}
+	o.HeldItems, o.HeldAccounts = o.HeldSubs+o.HeldVerifs, int64(len(accounts))
 	o.HeldSet = heldSetDigest(items)
 	return o
 }

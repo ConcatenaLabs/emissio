@@ -1378,6 +1378,9 @@ type arcaView struct {
 	Caps      string // the invoice task: the most Emissio pays, in each asset
 	Renew     bool   // a new code can be had now
 	RenewAt   int64  // or from when, while the code shown is unpaid
+	// What Emissio's wallet asks before it pays the account: a verified
+	// social account, and the wallet link approved, not merely stored.
+	Verified, LinkApproved bool
 }
 
 func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
@@ -1392,6 +1395,7 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 		return v
 	}
 	v.Linked = walletLinkOf(a.db, user.ID) != nil
+	v.Verified, v.LinkApproved = hasVerified(a.db, user.ID), walletLinkApproved(a.db, user.ID)
 	purpose := arcaPurpose(task.CheckKind)
 	if c := a.codeOf(user.ID, purpose); c != nil {
 		v.Code = a.receiveCode(c)

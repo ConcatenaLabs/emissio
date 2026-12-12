@@ -175,6 +175,9 @@ func openDB(path string) (*sql.DB, error) {
 	db.Exec("ALTER TABLE tasks ADD COLUMN surface TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE tasks ADD COLUMN check_kind TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE submissions ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+	// The waiting poller's release reads, on every pass, the accounts with
+	// submissions waiting for their verification.
+	db.Exec("CREATE INDEX IF NOT EXISTS submissions_awaiting ON submissions(user_id) WHERE status = 'awaiting-verification'")
 	if _, err := db.Exec(counterpartySchema + signalSchema + deskSchema + walletLinkSchema + arcaSchema + arcaCoinSchema + btcNodeSchema); err != nil {
 		panic(err)
 	}

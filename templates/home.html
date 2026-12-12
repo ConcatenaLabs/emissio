@@ -63,7 +63,7 @@
     {{range $d.WebTasks}}{{$st := ""}}{{if $me}}{{$st = index $me.Status .ID}}{{end}}
     <a class="tile{{if eq $st "approved"}} done{{end}}" href="{{base}}/tasks/{{.Slug}}">
       <span class="tile-title">{{.Title}}</span>
-      <span class="tile-foot"><span class="tile-reward">{{seq .Reward}} SEQ</span>{{if eq $st "approved"}}<span class="tile-state ok">Done</span>{{else if eq $st "pending"}}<span class="tile-state">Waiting for review</span>{{else if eq $st "awaiting-verification"}}<span class="tile-state">Passed, waiting for your verification</span>{{end}}</span>
+      <span class="tile-foot"><span class="tile-reward">{{seq .Reward}} SEQ</span>{{if eq $st "approved"}}<span class="tile-state ok">Done</span>{{else if eq $st "pending"}}<span class="tile-state">Waiting for review</span>{{else if and (eq $st "awaiting-verification") .Cap (ge .Awarded .Cap)}}<span class="tile-state">Rewards all claimed</span>{{else if eq $st "awaiting-verification"}}<span class="tile-state">Passed, waiting for your verification</span>{{end}}</span>
     </a>
     {{end}}
   </div>

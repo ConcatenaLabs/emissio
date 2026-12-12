@@ -673,7 +673,17 @@ func (a *App) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !a.gate(w, r, user, "/security") {
+		return
+	}
 	if a.refuseHeld(w, r, user, "/security") {
+		return
+	}
+	// The bug form's limit: an account files so many a day.
+	var today int64
+	a.db.QueryRow("SELECT COUNT(*) FROM reports WHERE user_id = ? AND created_at > ?", user.ID, now()-86400).Scan(&today)
+	if today >= bugsPerDay {
+		a.redirect(w, r, "/security", "", fmt.Sprintf("You have filed %d reports today, the daily limit. File the rest tomorrow.", bugsPerDay))
 		return
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
@@ -868,7 +878,10 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		a.redirect(w, r, "/account", "", "You already have a "+platformName(platform)+" verification on file.")
 		return
 	}
-	// A social account vouches for one Emissio account only.
+	// A social account vouches for one Emissio account only: one request
+	// of a handle at a time, whichever account it names, so a second one
+	// waits and is refused rather than left pending.
+	defer a.claims.lock("handle:" + platform + ":" + handle)()
 	var taken int64
 	if err := a.db.QueryRow(`SELECT COUNT(*) FROM verifications
 		WHERE platform = ? AND handle = ? AND status = 'verified'`, platform, handle).Scan(&taken); err != nil {
@@ -900,6 +913,7 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, "/account", "", xTakenText)
 			return
 		}
+		xVerifyHook()
 		var live int64
 		if err := a.db.QueryRow(`SELECT COUNT(*) FROM verifications WHERE platform = 'x' AND x_id = ? AND status = 'pending'`, xid).Scan(&live); err != nil {
 			a.serverError(w, err)

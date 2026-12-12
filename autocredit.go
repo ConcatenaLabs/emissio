@@ -477,7 +477,17 @@ func (a *App) autoApproveVerification(verifID, userID int64) (string, error) {
 // a credit) or rolls back. A verification is the gate itself, so only the
 // hold and the shared signals stand in its way.
 func (a *App) autoApproveVerificationTx(tx *sql.Tx, verifID, userID int64) (string, error) {
-	if why := a.whyNotAuto(tx, userID, nil, false); why != "" {
+	why := a.whyNotAuto(tx, userID, nil, false)
+	if why == "" {
+		// While a verified X row records no id, a new X account could be
+		// that row's renamed: a reviewer looks first.
+		var platform string
+		tx.QueryRow("SELECT platform FROM verifications WHERE id = ?", verifID).Scan(&platform)
+		if n := xRowsWithoutID(tx); platform == "x" && n > 0 {
+			why = whyXRowsWithoutID(n)
+		}
+	}
+	if why != "" {
 		if _, err := tx.Exec("UPDATE verifications SET check_note = check_note || ? WHERE id = ? AND status = 'pending'",
 			"; waiting for a reviewer: "+why, verifID); err != nil {
 			return "", err

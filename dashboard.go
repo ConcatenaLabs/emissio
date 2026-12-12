@@ -52,7 +52,7 @@ type dashboard struct {
 
 var kindLabels = map[string]string{
 	"submission": "Tasks", "bug": "Bug reports", "report": "Security reports", "entry": "Competitions",
-	"verification": "Verified accounts", "referral": "Referrals", "referral-welcome": "Referrals",
+	"verification": "Verified accounts", "verification-revocation": "Verified accounts", "referral": "Referrals", "referral-welcome": "Referrals",
 	"adjustment": "Adjustments", "revocation": "Revoked task rewards", "payout": "Paid out", "presale": "Pre-sale",
 }
 

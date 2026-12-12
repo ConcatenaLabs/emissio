@@ -26,7 +26,11 @@
   {{else if not .Linked}}
     <p class="muted">First <a href="{{base}}/tasks/link-web-wallet">link your web wallet</a> to this account.</p>
   {{else}}
-    {{if or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")}}
+    {{if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .Verified)}}
+      <p class="small">{{template "unverifiedline"}}</p>
+    {{else if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .LinkApproved)}}
+      <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved. A reviewer approves it; this page then offers the payment.</p>
+    {{else if or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")}}
       {{if .Sent}}
         {{if .Ready}}
         <div class="panel next done">
@@ -168,10 +172,10 @@
       {{if .Data.Mine.Txid}}<span class="mono small muted"> txid {{short .Data.Mine.Txid}}</span>{{end}}</p>
       {{if eq .Data.Mine.Status "awaiting-verification"}}<p class="small">{{if .Data.Full}}{{template "fullline"}}{{else}}{{template "awaitingline"}}{{end}}</p>{{end}}
       {{if eq .Data.Mine.Status "pending"}}<p class="muted small">A reviewer will check your evidence. Approved rewards appear on your <a href="{{base}}/account">account</a>.</p>{{end}}
-      {{if eq .Data.Mine.Status "waiting"}}<p class="muted small">The evidence has not arrived yet. Emissio checks again every few minutes and credits it the moment it passes{{if .Data.Unverified}}, once this account has a linked social account{{end}}; you need not submit again.{{if not .Data.Wallet}} Submitting other evidence below replaces this submission.{{end}}</p>{{end}}
+      {{if eq .Data.Mine.Status "waiting"}}{{if .Data.Full}}<p class="muted small">The evidence has not arrived yet, and all {{seq .Data.Task.Cap}} rewards for this task have been claimed meanwhile, so it can no longer be credited.</p>{{else}}<p class="muted small">The evidence has not arrived yet. Emissio checks again every few minutes and {{if .Data.Unverified}}keeps it for your account the moment it passes, to be credited when you link one social account{{else}}credits it the moment it passes{{end}}; you need not submit again.{{if not .Data.Wallet}} Submitting other evidence below replaces this submission.{{end}}</p>{{end}}{{end}}
       {{if .Data.Mine.ChainNote}}<p class="muted small">Check: {{.Data.Mine.ChainNote}}</p>{{end}}
       {{if eq .Data.Mine.Status "approved"}}<p class="muted small">Approved and credited to your <a href="{{base}}/account">ledger</a>.</p>{{end}}
-      {{if and (eq .Data.Mine.Status "waiting") (not .Data.Wallet)}}{{template "gatedform" .}}{{end}}
+      {{if and (eq .Data.Mine.Status "waiting") (not .Data.Wallet) (not .Data.Full)}}{{template "gatedform" .}}{{end}}
     {{end}}
   {{else if .Data.Full}}
     <p class="muted">All {{seq .Data.Task.Cap}} rewards for this task have been claimed. The task stays open for practice, but no further rewards are paid.</p>
@@ -216,7 +220,7 @@
   <div class="field-note">Optional: you can leave this empty and submit.</div>
   {{end}}
   {{if .Data.Auto}}
-  <div class="field-note">Evidence that passes the check is credited at once to an account with a linked social account; until one is linked it waits, and is credited when it is. Evidence that does not pass is returned with the reason. Evidence that has not arrived yet (a transaction not yet confirmed, a payment or a node not yet seen) waits: Emissio checks it again every few minutes and credits it the moment it passes.</div>
+  <div class="field-note">Evidence that passes the check is credited at once to an account with a linked social account; until one is linked it waits, and is credited when it is. Evidence that does not pass is returned with the reason. Evidence that has not arrived yet (a transaction not yet confirmed, a payment or a node not yet seen) waits: Emissio checks it again every few minutes and{{if .Data.Unverified}} keeps it for your account the moment it passes, to be credited when you link one social account{{else}} credits it the moment it passes{{end}}.</div>
   {{end}}
   <div class="actions"><button class="btn" type="submit">Submit evidence</button></div>
 </form>
@@ -242,7 +246,7 @@
 <details>
   <summary>Sure you did it, and Emissio still does not see it?</summary>
   <div class="inner">
-    <p class="small">Submit it now: Emissio keeps checking every few minutes and credits it the moment the payment shows, for up to three days.</p>
+    <p class="small">Submit it now: Emissio keeps checking every few minutes and {{if .Data.Unverified}}keeps it for your account the moment the payment shows, to be credited when you link one social account{{else}}credits it the moment the payment shows{{end}}, for up to three days.</p>
     <form class="stack wide" method="post" action="{{base}}/tasks/{{.Data.Task.Slug}}/submit">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <label for="notes">What you did <span class="muted">(optional)</span></label>

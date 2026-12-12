@@ -30,7 +30,7 @@
       <span class="pill approved">Done</span>
       <span class="amount">+{{seq (index $d.Earned .ID)}} <small>SEQ</small></span>
       {{else}}
-      {{if eq $st "pending"}}<span class="pill pending">Waiting for review</span>{{else if eq $st "awaiting-verification"}}<span class="pill awaiting-verification">Passed, waiting for your verification</span>{{else if eq $st "waiting"}}<span class="pill waiting">Waiting for the evidence</span>{{else if eq $st "rejected"}}<span class="pill rejected">Try again</span>{{end}}
+      {{if eq $st "pending"}}<span class="pill pending">Waiting for review</span>{{else if and (eq $st "awaiting-verification") .Cap (ge .Awarded .Cap)}}<span class="pill rejected">Rewards all claimed</span>{{else if eq $st "awaiting-verification"}}<span class="pill awaiting-verification">Passed, waiting for your verification</span>{{else if eq $st "waiting"}}<span class="pill waiting">Waiting for the evidence</span>{{else if eq $st "rejected"}}<span class="pill rejected">Try again</span>{{end}}
       <span class="amount">{{seq .Reward}} <small>SEQ</small></span>
       {{if and $d.Signed (ne $st "pending") (ne $st "awaiting-verification")}}<a class="btn small" href="{{base}}/tasks/{{.Slug}}">Start</a>{{end}}
       {{end}}

@@ -616,7 +616,7 @@ func tgWords(kind string, o *tgOutcome) string {
 	case "pending":
 		return "Received. A reviewer confirms this verification before it counts; the Emissio account page shows when that is done."
 	case "form":
-		return fmt.Sprintf("Received. The age of this Telegram account cannot be read from its id, so a person must look at it, and only the account's owner can ask for that: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day.", o.name())
+		return fmt.Sprintf("Received. The age of this Telegram account cannot be read from its id, so a person must look at it, and only the account's owner can ask for that, if the account can ask: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day. The account page says whether it can.", o.name())
 	case "young":
 		return fmt.Sprintf("Received, but this Telegram account looks under %d years old (made about %s), and Emissio links only accounts at least %d years old. Nothing was linked.", verifMinAgeYears, o.Created.Format("January 2006"), verifMinAgeYears)
 	case "waiting":

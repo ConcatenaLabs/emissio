@@ -32,34 +32,13 @@
 </details>
 {{end}}
 {{end}}
-{{range .Data.Items}}
-<details {{if eq .Kind "task"}}open{{end}}>
-  <summary><span class="pill">{{.Kind}}</span> <strong>{{.Title}}</strong> · <a href="{{base}}/admin/users/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}unattributed{{end}}</a>{{if .Held}} <span class="pill rejected">held</span>{{end}}{{if .Signals.Any}} <span class="pill rejected">{{.Signals.Words}}</span>{{end}} · {{datetime .At}}</summary>
+{{range .Data.Items}}{{template "queueitem" .}}{{end}}
+{{with .Data.Apart}}
+<details class="u-margin-top-1-4rem" data-apart>
+  <summary><span class="pill">apart</span> <strong>{{len .}} items from accounts with no verified social account{{if $.Data.ApartNoAccount}}, {{$.Data.ApartNoAccount}} of them wallet reports with no account{{end}}</strong></summary>
   <div class="inner">
-    {{if .Detail}}<p class="small">{{.Detail}}</p>{{end}}
-    {{if eq .Kind "referral"}}
-      <form method="post" action="{{base}}/admin/referrals/{{.ID}}/review" class="inline-form">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="text" name="note" placeholder="Note">
-        <button class="btn small" name="action" value="approve" type="submit">Approve and pay</button>
-        <button class="btn danger small" name="action" value="reject" type="submit">Reject</button>
-      </form>
-    {{else}}{{with .Sub}}
-      {{if .Txid}}<p class="mono small">txid: <a href="https://sequentiatestnet.com/explorer/tx/{{.Txid}}" target="_blank" rel="noopener">{{.Txid}}</a></p>{{end}}
-      <p class="small">account code <code>{{.ClaimCode}}</code> · proof decimals <code>.{{prooftag .ClaimCode}}</code> · reward {{seq .TaskReward}} SEQ</p>
-      {{if .Wallet}}<p class="small">{{.Wallet}}</p>{{end}}
-      {{if .Notes}}<p class="small u-white-space-pre-wrap">{{.Notes}}</p>{{end}}
-      <form method="post" action="{{base}}/admin/submissions/{{.ID}}/review" class="inline-form">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="back" value="/admin/queue">
-        <input type="text" name="note" placeholder="Note to the tester (required when rejecting)">
-        <button class="btn small" name="action" value="approve" type="submit">Approve</button>
-        <button class="btn danger small" name="action" value="reject" type="submit">Reject</button>
-        <button class="btn ghost small" name="action" value="recheck" type="submit">Re-check</button>
-      </form>
-    {{else}}
-      <p><a class="btn ghost small" href="{{base}}{{.Link}}">Open</a></p>
-    {{end}}{{end}}
+    <p class="small">Task evidence a reviewer decides, bug reports and competition entries of accounts that have not linked a social account, and reports a wallet sent without an account. Nothing here is refused; it waits below the queue so it cannot push the rest out of sight. Security reports and verification requests are always in the queue.</p>
+    {{range .}}{{template "queueitem" .}}{{end}}
   </div>
 </details>
 {{end}}
@@ -101,4 +80,37 @@
     {{end}}
   </table></div>
 </div>
+{{end}}
+
+
+{{define "queueitem"}}
+<details {{if eq .Kind "task"}}open{{end}}>
+  <summary><span class="pill">{{.Kind}}</span> <strong>{{.Title}}</strong> · <a href="{{base}}/admin/users/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}unattributed{{end}}</a>{{if .Held}} <span class="pill rejected">held</span>{{end}}{{if .Signals.Any}} <span class="pill rejected">{{.Signals.Words}}</span>{{end}} · {{datetime .At}}</summary>
+  <div class="inner">
+    {{if .Detail}}<p class="small">{{.Detail}}</p>{{end}}
+    {{if eq .Kind "referral"}}
+      <form method="post" action="{{base}}/admin/referrals/{{.ID}}/review" class="inline-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="text" name="note" placeholder="Note">
+        <button class="btn small" name="action" value="approve" type="submit">Approve and pay</button>
+        <button class="btn danger small" name="action" value="reject" type="submit">Reject</button>
+      </form>
+    {{else}}{{with .Sub}}
+      {{if .Txid}}<p class="mono small">txid: <a href="https://sequentiatestnet.com/explorer/tx/{{.Txid}}" target="_blank" rel="noopener">{{.Txid}}</a></p>{{end}}
+      <p class="small">account code <code>{{.ClaimCode}}</code> · proof decimals <code>.{{prooftag .ClaimCode}}</code> · reward {{seq .TaskReward}} SEQ</p>
+      {{if .Wallet}}<p class="small">{{.Wallet}}</p>{{end}}
+      {{if .Notes}}<p class="small u-white-space-pre-wrap">{{.Notes}}</p>{{end}}
+      <form method="post" action="{{base}}/admin/submissions/{{.ID}}/review" class="inline-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="back" value="/admin/queue">
+        <input type="text" name="note" placeholder="Note to the tester (required when rejecting)">
+        <button class="btn small" name="action" value="approve" type="submit">Approve</button>
+        <button class="btn danger small" name="action" value="reject" type="submit">Reject</button>
+        <button class="btn ghost small" name="action" value="recheck" type="submit">Re-check</button>
+      </form>
+    {{else}}
+      <p><a class="btn ghost small" href="{{base}}{{.Link}}">Open</a></p>
+    {{end}}{{end}}
+  </div>
+</details>
 {{end}}

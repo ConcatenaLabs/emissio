@@ -20,6 +20,12 @@ echo "== guard-check =="
 # deploy here, with the old revision still running.
 bash deploy/guard-check-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio
 
+echo "== X account ids =="
+# Verified X rows from before the X account's id was kept get it now, read
+# from their posts, before the new revision starts; rows listed for a
+# reviewer are withdrawn from the desk, and do not stop the deploy.
+bash deploy/backfill-x-ids-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio /etc/emissio/emissio.env
+
 echo "== install =="
 install -m 755 emissio /opt/emissio/emissio.new && mv -f /opt/emissio/emissio.new /opt/emissio/emissio
 chown -R emissio:emissio /var/lib/emissio

@@ -40,7 +40,7 @@ var verifPlatforms = []struct {
 	{"reddit", "Reddit", "", "https://www.reddit.com/user/%s"},
 }
 
-var handleRe = regexp.MustCompile(`^@?[A-Za-z0-9_.\-]{2,32}$`)
+var handleRe = regexp.MustCompile(`^[A-Za-z0-9_.\-]{2,32}$`)
 
 // xPostRe matches a link to a post on X: the handle and the numeric post id
 // are the two captures. x.com and twitter.com are the same site.
@@ -73,6 +73,7 @@ type Verification struct {
 	ReviewedAt int64
 	UserEmail  string
 	ClaimCode  string
+	XID        string // an X verification's X account id; empty: none read yet
 }
 
 // verifiedCount returns how many platforms the user has verified. At least
@@ -95,7 +96,7 @@ func pendingVerifications(db *sql.DB) ([]*Verification, error) {
 
 func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification, error) {
 	rows, err := db.Query(`SELECT v.id, v.user_id, v.platform, v.handle, v.evidence, v.status, v.check_note, v.review_note,
-		v.created_at, v.reviewed_at, u.email, u.claim_code
+		v.created_at, v.reviewed_at, u.email, u.claim_code, v.x_id
 		FROM verifications v JOIN users u ON u.id = v.user_id `+where+` ORDER BY v.id LIMIT 200`, args...)
 	if err != nil {
 		return nil, err
@@ -105,7 +106,7 @@ func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification,
 	for rows.Next() {
 		var v Verification
 		if err := rows.Scan(&v.ID, &v.UserID, &v.Platform, &v.Handle, &v.Evidence, &v.Status, &v.CheckNote, &v.ReviewNote,
-			&v.CreatedAt, &v.ReviewedAt, &v.UserEmail, &v.ClaimCode); err != nil {
+			&v.CreatedAt, &v.ReviewedAt, &v.UserEmail, &v.ClaimCode, &v.XID); err != nil {
 			return nil, err
 		}
 		out = append(out, &v)
@@ -147,6 +148,11 @@ func reviewVerificationTx(tx *sql.Tx, verifID int64, approve bool, note string) 
 		var xid string
 		if platform == "x" {
 			tx.QueryRow("SELECT x_id FROM verifications WHERE id = ?", verifID).Scan(&xid)
+			if xid == "" {
+				// Without the X account's id the row could not be matched
+				// against the next one: Re-check reads it from the post.
+				return errXNoID
+			}
 			if xIDVouches(tx, xid, verifID) != 0 {
 				return errXTaken
 			}
@@ -411,11 +417,19 @@ func checkX(base, handle, postID, claimCode string) checkResult {
 	if !strings.EqualFold(post.User.ScreenName, handle) {
 		return fail("post is by @%s, NOT @%s: someone else's post", post.User.ScreenName, handle)
 	}
+	// The code must be in the account's own words. A repost carries
+	// another account's post under this account's name and id, so it
+	// proves nothing about who wrote the code; a quote's quoted post is
+	// not in the text read here at all.
+	if post.isRepost() {
+		return fail("post is a repost of another account's post, NOT @%s's own", post.User.ScreenName)
+	}
 	var note string
 	age := vPass
-	id, err := strconv.ParseUint(post.User.ID, 10, 64)
-	if err != nil {
-		note, age = "account age unknown; manual review", vReview
+	xid, idOK := canonicalXID(post.User.ID)
+	id, _ := strconv.ParseUint(xid, 10, 64)
+	if !idOK {
+		note, age = "account id unreadable; manual review", vReview
 	} else if created, ok := xAccountCreated(id); !ok {
 		note = "account id predates 2016 (age OK)"
 	} else {
@@ -428,14 +442,39 @@ func checkX(base, handle, postID, claimCode string) checkResult {
 	if !strings.Contains(post.Text, claimCode) {
 		return fail("code NOT found in the post; %s", note)
 	}
-	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age, XID: post.User.ID}
+	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age, XID: xid}
+}
+
+// canonicalXID is an X account id as it is stored and compared: decimal
+// digits only, read as an unsigned integer and written back, so "007" and
+// "7" are one account. ok is false for anything else, which no row stores.
+func canonicalXID(s string) (string, bool) {
+	if s == "" || len(s) > 64 {
+		return "", false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n == 0 {
+		return "", false
+	}
+	return strconv.FormatUint(n, 10), true
+}
+
+// isRepost says whether the post is a plain repost of another post.
+func (p xPost) isRepost() bool {
+	return len(p.Retweeted) > 0 && string(p.Retweeted) != "null" || strings.HasPrefix(p.Text, "RT @")
 }
 
 // xPost is what X's embedded-post endpoint says of a post.
 type xPost struct {
-	Type string `json:"__typename"`
-	Text string `json:"text"`
-	User struct {
+	Type      string          `json:"__typename"`
+	Text      string          `json:"text"`
+	Retweeted json.RawMessage `json:"retweeted_status"`
+	User      struct {
 		ScreenName string `json:"screen_name"`
 		ID         string `json:"id_str"`
 	} `json:"user"`
