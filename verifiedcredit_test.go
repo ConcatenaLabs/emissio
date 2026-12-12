@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ func (e *gateEnv) submit(a *gateAcct, slug string, n int) string {
 // verifyX publishes a's code from an aged X account and asks for the
 // verification.
 func (e *gateEnv) verifyX(a *gateAcct) string {
-	old := strconv.FormatUint(uint64(time.Now().AddDate(-3, 0, 0).UnixMilli()-xSnowflakeEpoch)<<22, 10)
+	old := oldXID(a.id) // an X account of its own
 	id := strconv.FormatInt(900000+a.id, 10)
 	e.xmu.Lock()
 	e.xposts[id] = fmt.Sprintf(`{"__typename":"Tweet","text":%q,"user":{"screen_name":%q,"id_str":%q}}`, "me "+a.code, "h"+strconv.FormatInt(a.id, 10), old)
@@ -214,11 +215,11 @@ func TestUnverifiedPassWaitsThenCreditsOnVerification(t *testing.T) {
 		t.Fatalf("a waiting item took a capped place: %d", task.Awarded)
 	}
 	page := get(t, a.c, e.srv.URL+"/tasks/first-transaction")
-	if !strings.Contains(page, "The evidence passed. It is credited as soon as you link one social account to this Emissio account") || !strings.Contains(page, `/account#verified">link one on your account page</a>`) {
+	if !strings.Contains(page, "The evidence passed. It is credited when you link one social account to this Emissio account") || !strings.Contains(page, `/account#verified">link one on your account page</a>`) {
 		t.Fatal("the task page does not say what the waiting item needs")
 	}
 	acct := get(t, a.c, e.srv.URL+"/account")
-	if strings.Count(acct, "The evidence passed. It is credited as soon as you link one social account") != 3 {
+	if strings.Count(acct, "The evidence passed. It is credited when you link one social account") != 3 {
 		t.Fatal("the account page does not list each waiting item with the sentence")
 	}
 	if home := get(t, a.c, e.srv.URL+"/"); !strings.Contains(home, "tasks are credited once it is linked") {
@@ -494,12 +495,25 @@ func TestHeldAccountAddsNothingAndBulkRejection(t *testing.T) {
 	if strings.Contains(q, "X h"+strconv.FormatInt(h2.id, 10)) || !strings.Contains(q, "X h"+strconv.FormatInt(o1.id, 10)) {
 		t.Fatal("the ordinary queue lists a held account's verification, or misses the ordinary one")
 	}
-	// A stale count rejects nothing.
-	if m := e.post(desk, "/admin/queue/reject-held", url.Values{"expect": {"3"}}); !strings.Contains(m, "nothing was rejected") {
-		t.Fatalf("stale count: %q", m)
+	// The set the desk showed is the set rejected: one that has changed
+	// since rejects nothing.
+	seen := heldForm(t, q)
+	e.post(desk, fmt.Sprintf("/admin/users/%d/hold", h1.id), url.Values{"hold": {"0"}})
+	if m := e.post(desk, "/admin/queue/reject-held", seen); !strings.Contains(m, "nothing was rejected") {
+		t.Fatalf("a changed set: %q", m)
 	}
-	if m := e.post(desk, "/admin/queue/reject-held", url.Values{"expect": {"4"}}); m != "Rejected 4 pending items of 2 held accounts." {
+	e.post(desk, fmt.Sprintf("/admin/users/%d/hold", h1.id), url.Values{"hold": {"1"}, "note": {"one operator"}})
+	seen = heldForm(t, get(t, desk.c, e.srv.URL+"/admin/queue"))
+	// An item filed after the desk was shown is not in what it showed: it
+	// neither stops the rejection nor is taken by it.
+	e.app.db.Exec("INSERT INTO verifications (user_id, platform, handle, status, created_at) VALUES (?, 'reddit', 'late_r', 'pending', ?)", h1.id, now())
+	if m := e.post(desk, "/admin/queue/reject-held", seen); m != "Rejected 4 pending items of 2 held accounts." {
 		t.Fatalf("bulk rejection: %q", m)
+	}
+	var late int64
+	e.app.db.QueryRow("SELECT COUNT(*) FROM verifications WHERE user_id = ? AND handle = 'late_r' AND status = 'pending'", h1.id).Scan(&late)
+	if late != 1 {
+		t.Fatal("an item filed after the desk was shown was rejected")
 	}
 	var rejSubs, rejVerifs, logs, live int64
 	e.app.db.QueryRow("SELECT COUNT(*) FROM submissions WHERE status = 'rejected' AND review_note = ? AND user_id IN (?, ?)", heldRejectNote, h1.id, h2.id).Scan(&rejSubs)
@@ -514,57 +528,60 @@ func TestHeldAccountAddsNothingAndBulkRejection(t *testing.T) {
 	}
 }
 
-// The day's automatic credits stop at the ceiling: the credit that would
-// pass it waits for a reviewer, the desk says so, the next day credits
-// again, and 0 means no ceiling.
-func TestDailyAutomaticCeiling(t *testing.T) {
+// heldForm reads the bulk rejection's fields off the desk.
+func heldForm(t *testing.T, page string) url.Values {
+	t.Helper()
+	v := url.Values{}
+	for _, k := range []string{"maxsub", "maxverif", "set"} {
+		m := regexp.MustCompile(`name="` + k + `" value="([0-9a-f]+)"`).FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("the desk shows no %s", k)
+		}
+		v.Set(k, m[1])
+	}
+	return v
+}
+
+// No total of a day's credits holds a credit back. Past the alarm, the desk
+// says so; credits made after it are credited as before; a revoked credit
+// no longer counts; 0 means no alarm.
+func TestDailyAutomaticAlarm(t *testing.T) {
 	e := newGateEnv(t)
-	e.autoTasks(10, 0, "first-transaction", "anchor-lookup", "multi-asset-send", "any-asset-fee", "issue-asset", "burn-asset", "stake")
-	e.app.db.Exec("UPDATE tasks SET needs_txid = 1 WHERE slug = 'stake'")
+	e.autoTasks(10, 0, "first-transaction", "anchor-lookup", "multi-asset-send")
 	desk := e.admin()
-	e.app.cfg.AutoDailyCeiling = 30
-	a := e.account("ceiling")
-	credited := func(slug string, n int) {
-		t.Helper()
-		if m := e.submit(a, slug, n); !strings.HasPrefix(m, "Checked and credited") {
-			t.Fatalf("%s: %q", slug, m)
-		}
-	}
-	waits := func(slug string, n int) {
-		t.Helper()
-		if m := e.submit(a, slug, n); !strings.Contains(m, "A reviewer confirms it") {
-			t.Fatalf("%s past the ceiling: %q", slug, m)
-		}
-		subs := e.subsOf(a)
-		var st, note string
-		e.app.db.QueryRow("SELECT status, chain_note FROM submissions WHERE id = ?", subs[len(subs)-1]).Scan(&st, &note)
-		if st != "pending" || !strings.HasSuffix(note, "; waiting for a reviewer: "+whyCeiling) {
-			t.Fatalf("%s past the ceiling: %s %q", slug, st, note)
-		}
-	}
-	if m := e.verifyX(a); !strings.Contains(m, "Verified") { // 15 of 30
+	e.app.cfg.AutoDailyAlarm = 30
+	a := e.account("alarm")
+	if m := e.verifyX(a); !strings.Contains(m, "Verified") { // 15
 		t.Fatalf("verify: %q", m)
 	}
-	credited("first-transaction", 0) // 25
-	waits("anchor-lookup", 1)        // 35 would pass 30
-	if e.queued() != 1 {
-		t.Fatalf("queue %d", e.queued())
+	for i, slug := range []string{"first-transaction", "anchor-lookup", "multi-asset-send"} { // 25, 35, 45
+		if m := e.submit(a, slug, i); !strings.HasPrefix(m, "Checked and credited") {
+			t.Fatalf("%s past the alarm: %q", slug, m)
+		}
 	}
-	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); !strings.Contains(q, "The day&#39;s automatic credits reached their ceiling: 25 of 30 SEQ given out today") {
-		t.Fatal("the desk does not say the ceiling holds")
+	line := "Automatic credits today (UTC) stand at 45 SEQ, past the alarm of 30 SEQ."
+	q := get(t, desk.c, e.srv.URL+"/admin/queue")
+	if !strings.Contains(q, line) || e.queued() != 0 {
+		t.Fatalf("past the alarm: the desk line is missing, or the queue holds %d", e.queued())
 	}
-	// The next day: what was given is yesterday's.
-	clock = func() time.Time { return time.Now().Add(24 * time.Hour) }
-	defer func() { clock = time.Now }()
-	credited("multi-asset-send", 2) // 10
-	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); strings.Contains(q, "SEQ given out today") {
-		t.Fatal("the desk still says the ceiling holds on a new day")
+	if !strings.Contains(q, "Automatic credits, last 7 days: 45 SEQ") || !strings.Contains(q, fmt.Sprintf(`#%d</a></td><td>4</td><td class="amount">45`, a.id)) {
+		t.Fatal("the panel does not show who took the automatic credits")
 	}
-	credited("any-asset-fee", 3) // 20
-	credited("issue-asset", 4)   // 30: at the ceiling, not past it
-	waits("burn-asset", 5)       // 40 would pass it
-	e.app.cfg.AutoDailyCeiling = 0
-	credited("stake", 6) // no ceiling
+	// Two revoked: what still stands is 25, under the alarm.
+	for _, id := range e.subsOf(a)[:2] {
+		e.post(desk, fmt.Sprintf("/admin/submissions/%d/revoke", id), url.Values{"note": {"farmed evidence"}})
+	}
+	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); strings.Contains(q, "past the alarm") {
+		t.Fatal("revoked credits still count toward the alarm")
+	}
+	e.app.cfg.AutoDailyAlarm = 1
+	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); !strings.Contains(q, "past the alarm of 1 SEQ") {
+		t.Fatal("the alarm does not follow its setting")
+	}
+	e.app.cfg.AutoDailyAlarm = 0
+	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); strings.Contains(q, "past the alarm") {
+		t.Fatal("an alarm of 0 still raises")
+	}
 }
 
 // The honest path, never interrupted: register, verify, submit. Each
@@ -615,6 +632,27 @@ func everyAccountVerified(t *testing.T, app *App) {
 			SELECT id, 'reddit', 'pre' || id, 'verified', 0 FROM users`,
 		`CREATE TRIGGER IF NOT EXISTS test_every_account_verified AFTER INSERT ON users BEGIN
 			INSERT INTO verifications (user_id, platform, handle, status, created_at) VALUES (NEW.id, 'reddit', 'pre' || NEW.id, 'verified', 0);
+		END`,
+	} {
+		if _, err := app.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// everyAccountMayDrawOnWallets gives every account of this test's
+// database, present and future, a verified social account and an approved
+// wallet link: what Emissio's wallets ask before they pay, for a test whose
+// subject is the payment.
+func everyAccountMayDrawOnWallets(t *testing.T, app *App) {
+	t.Helper()
+	everyAccountVerified(t, app)
+	for _, q := range []string{
+		`INSERT INTO submissions (user_id, task_id, status, created_at, reviewed_at)
+			SELECT u.id, t.id, 'approved', 0, 0 FROM users u, tasks t WHERE t.check_kind = 'wallet-link'`,
+		`CREATE TRIGGER IF NOT EXISTS test_every_wallet_link_approved AFTER INSERT ON users BEGIN
+			INSERT INTO submissions (user_id, task_id, status, created_at, reviewed_at)
+				SELECT NEW.id, id, 'approved', 0, 0 FROM tasks WHERE check_kind = 'wallet-link';
 		END`,
 	} {
 		if _, err := app.db.Exec(q); err != nil {

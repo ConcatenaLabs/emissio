@@ -86,6 +86,7 @@ func TestCraftedScriptPaysNothing(t *testing.T) {
 // round trip, not one a payment name resolves to.
 func TestEmissioNeverPaysItsOwnCode(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	r.post("web-wallet-pay", "wallet", url.Values{})
 	own := r.app.receiveCode(r.app.codeOf(1, "code"))
 	if m := r.post("web-wallet-roundtrip", "wallet", url.Values{"code": {own}}); !strings.Contains(m, "one of Emissio's own receive codes") {

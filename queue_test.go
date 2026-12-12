@@ -242,6 +242,12 @@ func TestWaitingReplacedAndHeld(t *testing.T) {
 	}
 }
 
+// xIDPlus is another X account id made at about the same time as id.
+func xIDPlus(id string, n uint64) string {
+	v, _ := strconv.ParseUint(id, 10, 64)
+	return strconv.FormatUint(v+n, 10)
+}
+
 // fakeX answers X's embedded-post endpoint for the posts given.
 func fakeX(t *testing.T, posts map[string]string) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,9 +283,9 @@ func TestVerificationsDecidedByTheCheck(t *testing.T) {
 	carol, csrfC := newAccount("carol@example.com", "10.1.0.2") // bob's network
 	dave, csrfD := newAccount("dave@example.com", "10.1.0.4")
 	x := fakeX(t, map[string]string{
-		"11001": post("alice_x", old, "joining "+codes["alice@example.com"]),
-		"11002": post("bob_x", old, "me "+codes["bob@example.com"]),
-		"11003": post("carol_x", old, "me "+codes["carol@example.com"]),
+		"11001": post("alice_x", xIDPlus(old, 1), "joining "+codes["alice@example.com"]),
+		"11002": post("bob_x", xIDPlus(old, 2), "me "+codes["bob@example.com"]),
+		"11003": post("carol_x", xIDPlus(old, 3), "me "+codes["carol@example.com"]),
 		"11004": post("dave_x", young, "me "+codes["dave@example.com"]),
 		"11005": post("dave_x", old, "no code here"),
 	})

@@ -145,6 +145,7 @@ func TestStrangerGetsOneAnswer(t *testing.T) {
 // once, not after the payments under way.
 func TestAddressLimitWithoutWaiting(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	os.WriteFile(filepath.Join(r.dir, "slow-send"), []byte("1.5"), 0o600)
 	det, _ := json.Marshal(map[string]any{"kind": "request", "operator": strings.Repeat("aa", 32), "owner": strings.Repeat("0c", 32), "owner_nonce": strings.Repeat("0d", 32), "until": 9999999999})
 	theirs := "arca:" + hex.EncodeToString(det)

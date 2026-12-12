@@ -180,7 +180,14 @@ func TestCheckX(t *testing.T) {
 		"9": fail("%s", "post NOT FOUND (deleted, protected account, or wrong link)"),
 	}
 	for id, want := range cases {
-		if got := checkX(srv.URL, "alice_x", id, "CODE123"); got != want {
+		got := checkX(srv.URL, "alice_x", id, "CODE123")
+		// A pass names the X account behind the post, which the
+		// verification is keyed on.
+		if (got.Verdict == vPass) != (got.XID != "") {
+			t.Errorf("checkX(%s): verdict %v with author id %q", id, got.Verdict, got.XID)
+		}
+		got.XID = ""
+		if got != want {
 			t.Errorf("checkX(%s) = %+v, want %+v", id, got, want)
 		}
 	}

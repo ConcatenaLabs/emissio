@@ -29,6 +29,7 @@ func theirCode() string {
 // a stop left reserved, and keeps every place whose payment was begun.
 func TestReservationsBindUntilTheStart(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	for i := 0; i < arcaSendsDay; i++ {
 		u, _ := createUser(r.app.db, fmt.Sprintf("q%d@example.com", i), "h", fmt.Sprintf("00000002%02d", i), "")
 		r.app.db.Exec("INSERT INTO arca_sends (user_id, purpose, target, asset, atoms, state, ref, ip, created_at) VALUES (?, 'roundtrip', '', '', 0, ?, '', '10.7.7.7', ?)",
@@ -53,6 +54,7 @@ func TestReservationsBindUntilTheStart(t *testing.T) {
 // never asked to pay.
 func TestPayingRowOutlivesEveryFailure(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
@@ -89,6 +91,7 @@ func TestPayingRowOutlivesEveryFailure(t *testing.T) {
 	}
 	// The `begun` write fails: nothing is paid.
 	r2 := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r2.app)
 	r2.app.db.Exec("CREATE TRIGGER no_paying BEFORE UPDATE ON arca_sends WHEN NEW.state = 'begun' BEGIN SELECT RAISE(ABORT, 'refused'); END")
 	m := r2.post("web-wallet-roundtrip", "wallet", url.Values{"code": {theirCode()}})
 	var n int
@@ -219,12 +222,13 @@ func TestBotAnswersBeforeCreditWork(t *testing.T) {
 	_, code, _ := g.account(t, "order@example.com", "10.9.2.1")
 	var mu sync.Mutex
 	var order []string
+	saved := tgCreditWork
+	defer func() { tgCreditWork = saved }()
 	tgCreditWork = func(a *App, userID int64) {
 		mu.Lock()
 		order = append(order, fmt.Sprintf("work (%d answers)", g.bot.answers(oldTG)))
 		mu.Unlock()
 	}
-	defer func() { tgCreditWork = func(a *App, userID int64) { a.processReferrals(userID) } }()
 	g.bot.send(oldTG, "old_tg", code, 0)
 	g.poll(t)
 	if len(order) != 1 || order[0] != "work (1 answers)" {
@@ -315,7 +319,7 @@ func TestCommandLeavesStandingReservations(t *testing.T) {
 	db.Close()
 	db = mustOpenDB(path) // as main does before any command
 	seedDB(db)
-	runCommand(db, []string{"reseed-tasks"})
+	runCommand(db, Config{}, []string{"reseed-tasks"})
 	var n int
 	db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE state = 'reserved'").Scan(&n)
 	db.Close()
@@ -328,6 +332,7 @@ func TestCommandLeavesStandingReservations(t *testing.T) {
 // removed it) is recorded anew, counted, and logged with what was paid.
 func TestFillWithItsRowGone(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)

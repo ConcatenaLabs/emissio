@@ -380,13 +380,15 @@ func TestSubmitVerdicts(t *testing.T) {
 	if after != before {
 		t.Fatal("a held account's submission was stored")
 	}
-	// Passing evidence past the day's ceiling waits for a reviewer.
+	// Passing evidence of an account that shares a network address with
+	// another waits for a reviewer.
 	app.db.Exec("UPDATE users SET held = 0")
-	app.cfg.AutoDailyCeiling = 1
+	other, _ := createUser(app.db, "other@example.com", "x", "fedcba9876", "")
+	app.db.Exec("INSERT INTO user_ips (user_id, ip, first_seen, last_seen) SELECT ?, ip, 0, 0 FROM user_ips WHERE user_id = 1", other)
 	submit("anchor-lookup", good, url.Values{"notes": {"x"}})
 	app.db.QueryRow("SELECT status FROM submissions ORDER BY id DESC LIMIT 1").Scan(&status)
 	if status != "pending" {
-		t.Fatalf("past the ceiling: %s", status)
+		t.Fatalf("a shared network address: %s", status)
 	}
 	// The dashboard shows the progress, the open tasks, the earnings and the reports.
 	postBug(t, client, srv.URL, csrf, map[string]string{"surface": "faucet", "title": "Claim page hangs", "steps": "claim twice", "actual": "spinner"}, nil)

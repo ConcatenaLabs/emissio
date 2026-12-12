@@ -123,7 +123,7 @@ func TestInvoiceRefusal(t *testing.T) {
 // which opens the task.
 func TestInvoicePaidLater(t *testing.T) {
 	app, srv, client := newTestServer(t)
-	everyAccountVerified(t, app) // automatic credit needs a verified social account
+	everyAccountMayDrawOnWallets(t, app) // Emissio's wallets pay a verified account with an approved link
 	dir := t.TempDir()
 	bin, _ := filepath.Abs("testdata/fake-arca.py")
 	app.cfg.ArcaBin, app.cfg.ArcaDatadir = bin, dir

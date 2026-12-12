@@ -28,7 +28,7 @@ func TestInvoiceAmount(t *testing.T) {
 
 func TestArcaTasks(t *testing.T) {
 	app, srv, client := newTestServer(t)
-	everyAccountVerified(t, app) // automatic credit needs a verified social account
+	everyAccountMayDrawOnWallets(t, app) // Emissio's wallets pay a verified account with an approved link
 	dir := t.TempDir()
 	bin, _ := filepath.Abs("testdata/fake-arca.py")
 	app.cfg.ArcaBin, app.cfg.ArcaDatadir = bin, dir
@@ -200,7 +200,7 @@ func TestArcaTasks(t *testing.T) {
 // pays it, and the tester sends back exactly what arrived.
 func TestPaymentNameTask(t *testing.T) {
 	app, srv, client := newTestServer(t)
-	everyAccountVerified(t, app) // automatic credit needs a verified social account
+	everyAccountMayDrawOnWallets(t, app) // Emissio's wallets pay a verified account with an approved link
 	dir := t.TempDir()
 	bin, _ := filepath.Abs("testdata/fake-arca.py")
 	app.cfg.ArcaBin, app.cfg.ArcaDatadir = bin, dir
