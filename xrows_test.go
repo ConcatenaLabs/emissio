@@ -3,14 +3,13 @@ package main
 // A verified X row without the X account's id can vouch for no second
 // account; a reviewer can withdraw a verification; what an unverified
 // account leaves for a reviewer is shown apart; the wallet intake answers a
-// held account's code as any other; and the mutations the reads named as
-// surviving each fail a test.
+// held account's code as any other; and each guard's regression fails a
+// test.
 
 import (
 	"bytes"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,7 +68,6 @@ func TestXRowWithoutAnIDCannotVouchTwice(t *testing.T) {
 		t.Fatalf("withdraw: %q", m)
 	}
 	after := e.ledgerSum(old.id, "")
-	os.WriteFile(evidencePath("withdraw_ledger.txt"), []byte(fmt.Sprintf("account %d ledger before the withdrawal: %d SEQ; after: %d SEQ\n", old.id, before, after)), 0o644)
 	if before-after != 15 {
 		t.Fatalf("the withdrawal revoked %d, want 15", before-after)
 	}
@@ -349,13 +347,22 @@ func TestSentencesInEachState(t *testing.T) {
 	if !strings.Contains(p, "rewards for this task have been claimed meanwhile, so it can no longer be credited") || strings.Contains(p, "Submit evidence") {
 		t.Fatal("a waiting item on a full task still promises a credit or offers the form")
 	}
-	// An awaiting item on a full task: the list says the rewards are claimed.
-	e.autoTasks(20, 1, "anchor-lookup")
+	// An awaiting item on a full task: the task list and home page say the rewards are claimed.
+	e.autoTasks(20, 1, "anchor-lookup", "link-web-wallet")
 	w := e.account("listed")
 	e.submit(w, "anchor-lookup", 2)
 	e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) SELECT ?, id, 'approved', 0 FROM tasks WHERE slug = 'anchor-lookup'", v.id)
 	if l := get(t, w.c, e.srv.URL+"/tasks"); !strings.Contains(l, "Rewards all claimed") || strings.Contains(l, "Passed, waiting for your verification") {
 		t.Fatal("the task list still shows a full task's item as waiting for verification")
+	}
+	e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) SELECT ?, id, 'awaiting-verification', 0 FROM tasks WHERE slug = 'link-web-wallet'", w.id)
+	e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) SELECT ?, id, 'approved', 0 FROM tasks WHERE slug = 'link-web-wallet'", v.id)
+	if home := get(t, w.c, e.srv.URL+"/"); !strings.Contains(home, "Rewards all claimed") || strings.Contains(home, "Passed, waiting for your verification") {
+		t.Fatal("the home page still shows a full task's item as waiting for verification")
+	}
+	// A doubled leading @ is rejected as a handle.
+	if m := e.post(w, "/account/verify", url.Values{"platform": {"reddit"}, "handle": {"@@doubleat"}}); !strings.Contains(m, "Enter the handle only") {
+		t.Fatalf("a doubled @ handle: %q", m)
 	}
 	// A held account is not told it can submit again.
 	h := e.account("heldsays")

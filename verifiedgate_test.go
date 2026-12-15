@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -112,7 +111,6 @@ func TestBackfillXIDs(t *testing.T) {
 	}
 	var out bytes.Buffer
 	stored, listed := backfillXIDs(e.app.db, e.app.cfg.XBase, &out)
-	os.WriteFile(evidencePath("backfill_stub.txt"), out.Bytes(), 0o644)
 	t.Logf("backfill:\n%s", out.String())
 	if stored != 3 || listed != 2 || !strings.Contains(out.String(), "post NOT FOUND") || !strings.Contains(out.String(), "already vouches for verification") {
 		t.Fatalf("backfill: %d stored, %d listed", stored, listed)
@@ -134,15 +132,6 @@ func TestBackfillXIDs(t *testing.T) {
 	if code != 1 || !strings.Contains(gc.String(), "verifications_x_id: index missing") {
 		t.Fatalf("guard-check: exit %d\n%s", code, gc.String())
 	}
-}
-
-// evidencePath is where a test leaves what the hand-back quotes, when
-// EG_EVIDENCE names a directory; otherwise a throwaway path.
-func evidencePath(name string) string {
-	if d := os.Getenv("EG_EVIDENCE"); d != "" {
-		return d + "/" + name
-	}
-	return os.DevNull
 }
 
 // A held account asks Emissio's wallets for nothing and files nothing a

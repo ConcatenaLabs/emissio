@@ -112,7 +112,7 @@ func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int) {
 			if ok {
 				note = "X gives no readable author id for the post"
 			}
-			fmt.Fprintf(w, "verification %d: %s: a reviewer must look (Re-check, or withdraw it)\n", r.id, note)
+			fmt.Fprintf(w, "verification %d: %s: a reviewer must look (re-run backfill-x-ids later, or withdraw it)\n", r.id, note)
 			listed++
 			continue
 		}
