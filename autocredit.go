@@ -429,8 +429,11 @@ func (a *App) creditOneAwaiting(subID, userID int64) (moved bool, err error) {
 // or a verification made while another build ran. The waiting poller runs
 // it on each pass and once at start.
 func (a *App) releaseVerified() {
-	rows, err := a.db.Query(`SELECT DISTINCT s.user_id FROM submissions s WHERE s.status = ?
-		AND EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified') ORDER BY s.user_id`, statusAwaitingVerification)
+	// Literal status values let SQLite match both partial covering indexes
+	// (verifications_verified_user and submissions_awaiting) instead of
+	// scanning every unverified awaiting submission on each pass.
+	rows, err := a.db.Query(`SELECT DISTINCT v.user_id FROM verifications v WHERE v.status = 'verified'
+		AND EXISTS (SELECT 1 FROM submissions s WHERE s.user_id = v.user_id AND s.status = '` + statusAwaitingVerification + `') ORDER BY v.user_id`)
 	if err != nil {
 		log.Printf("awaiting submissions: %v", err)
 		return
