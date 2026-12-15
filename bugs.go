@@ -381,7 +381,7 @@ func (a *App) handleBugSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var today int64
-	a.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND created_at > ?", user.ID, now()-86400).Scan(&today)
+	a.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND source = 'form' AND created_at > ?", user.ID, now()-86400).Scan(&today)
 	if today >= bugsPerDay {
 		a.redirect(w, r, "/bugs", "", fmt.Sprintf("You have filed %d reports today, the daily limit. File the rest tomorrow.", bugsPerDay))
 		return
