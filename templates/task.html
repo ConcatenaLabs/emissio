@@ -29,7 +29,15 @@
     {{if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .Verified)}}
       <p class="small">{{template "unverifiedline"}}</p>
     {{else if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .LinkApproved)}}
+      {{if .LinkFull}}
+      <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved, and all rewards for that task have been claimed, so it cannot be approved right now.</p>
+      {{else if eq .LinkStatus "rejected"}}
+      <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved. Your link submission was rejected{{if not $.Data.Held}}; check its page to submit again{{end}}.</p>
+      {{else if eq .LinkStatus "pending"}}
       <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved. A reviewer approves it; this page then offers the payment.</p>
+      {{else}}
+      <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved; open that task to see its status.</p>
+      {{end}}
     {{else if or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")}}
       {{if .Sent}}
         {{if .Ready}}

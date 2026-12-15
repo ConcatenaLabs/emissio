@@ -173,6 +173,7 @@ type homeProgress struct {
 	Done, Total int
 	Next        *openTask
 	Verified    bool
+	Held        bool
 	HasAddress  bool
 	Status      map[int64]string // task id: "approved", "pending" or "rejected"
 }
@@ -220,7 +221,7 @@ func (a *App) handleHome(w http.ResponseWriter, r *http.Request) {
 			a.serverError(w, err)
 			return
 		}
-		me := &homeProgress{Balance: bal, Done: dash.Done, Total: dash.Total, HasAddress: u.MainnetAddress != "", Status: dash.Status}
+		me := &homeProgress{Balance: bal, Done: dash.Done, Total: dash.Total, Held: u.Held, HasAddress: u.MainnetAddress != "", Status: dash.Status}
 		// The next task is the first open one not already waiting.
 		for i := range dash.Open {
 			if !waitingStatus(dash.Open[i].Status) {
@@ -282,6 +283,7 @@ func (a *App) handleTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 		d.Signed = true
+		d.Held = u.Held
 	}
 	a.render(w, r, "tasks", "Tasks", d)
 }
@@ -291,6 +293,7 @@ func (a *App) handleTasks(w http.ResponseWriter, r *http.Request) {
 type tasksData struct {
 	Groups      []fullGroup
 	Signed      bool
+	Held        bool
 	Done, Total int
 	TasksEarned int64
 	Next        *openTask

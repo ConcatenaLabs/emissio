@@ -24,16 +24,16 @@
     <p class="earned"><span class="figure">{{seq .Balance}}</span> SEQ earned</p>
     <p class="small muted">{{.Done}} of {{.Total}} tasks done</p>
     {{if .Next}}
-    <p class="next">Next: <a href="{{base}}/tasks/{{.Next.Task.Slug}}">{{.Next.Task.Title}}</a>, <span class="gold">{{seq .Next.Task.Reward}} SEQ</span>{{if eq .Next.Status "rejected"}}<span class="small muted"> (submit it again)</span>{{end}}</p>
+    <p class="next">Next: <a href="{{base}}/tasks/{{.Next.Task.Slug}}">{{.Next.Task.Title}}</a>, <span class="gold">{{seq .Next.Task.Reward}} SEQ</span>{{if and (eq .Next.Status "rejected") (not .Held)}}<span class="small muted"> (submit it again)</span>{{end}}</p>
     <p class="step-action"><a class="btn" href="{{base}}/tasks/{{.Next.Task.Slug}}">Open the task</a> <a class="btn ghost" href="{{base}}/account">Your account</a></p>
     {{else}}
     <p class="next">Every task is done or waiting. Bug reports and competitions still pay.</p>
     <p class="step-action"><a class="btn ghost" href="{{base}}/account">Your account</a></p>
     {{end}}
-    {{if not .Verified}}
+    {{if and (not .Verified) (not .Held)}}
     <p class="small">Link one social account on <a href="{{base}}/account#verified">your account page</a>: tasks are credited once it is linked, and a task whose evidence passed before then is credited when it is, while the task still has rewards left.</p>
     {{end}}
-    {{if or (not .Verified) (not .HasAddress)}}
+    {{if and (not .Held) (or (not .Verified) (not .HasAddress))}}
     <p class="small muted">To be paid at launch, {{if not .Verified}}verify one social account{{if not .HasAddress}} and {{end}}{{end}}{{if not .HasAddress}}add your mainnet address{{end}} on <a href="{{base}}/account">your account page</a>.</p>
     {{end}}
   </li>

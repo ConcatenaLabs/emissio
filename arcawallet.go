@@ -1381,6 +1381,8 @@ type arcaView struct {
 	// What Emissio's wallet asks before it pays the account: a verified
 	// social account, and the wallet link approved, not merely stored.
 	Verified, LinkApproved bool
+	LinkStatus             string // latest link-web-wallet submission status, when LinkApproved is false
+	LinkFull               bool   // true when link-web-wallet has reached its reward cap
 }
 
 func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
@@ -1396,6 +1398,16 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 	}
 	v.Linked = walletLinkOf(a.db, user.ID) != nil
 	v.Verified, v.LinkApproved = hasVerified(a.db, user.ID), walletLinkApproved(a.db, user.ID)
+	if v.Linked && !v.LinkApproved {
+		var tid, capN, awarded int64
+		if a.db.QueryRow(`SELECT t.id, t.cap, (SELECT COUNT(*) FROM submissions s WHERE s.task_id = t.id AND s.status = 'approved')
+			FROM tasks t WHERE t.check_kind = 'wallet-link' LIMIT 1`).Scan(&tid, &capN, &awarded) == nil {
+			v.LinkFull = capN > 0 && awarded >= capN
+			if sub, err := latestSubmission(a.db, user.ID, tid); err == nil && sub != nil {
+				v.LinkStatus = sub.Status
+			}
+		}
+	}
 	purpose := arcaPurpose(task.CheckKind)
 	if c := a.codeOf(user.ID, purpose); c != nil {
 		v.Code = a.receiveCode(c)
