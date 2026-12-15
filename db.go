@@ -584,15 +584,22 @@ func submissionsOf(db *sql.DB, userID int64) ([]*Submission, error) {
 	return out, rows.Err()
 }
 
-// pendingSubmissions lists the queue's task evidence. A held account's is
-// left out here, before the limit, so however much of it there is it
-// cannot push another account's out of sight: the desk counts it apart.
-func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
+// pendingSubmissionsByVerification lists up to 200 pending task submissions
+// of non-held accounts, either verified (verified=true) or unverified
+// (verified=false), oldest first. Splitting in SQL before the limit keeps
+// unverified accounts from pushing verified accounts' items out of sight.
+func pendingSubmissionsByVerification(db *sql.DB, verified bool) ([]*Submission, error) {
+	pred := "NOT EXISTS"
+	if verified {
+		pred = "EXISTS"
+	}
 	rows, err := db.Query(`SELECT s.id, s.user_id, s.task_id, s.txid, s.notes, s.status, s.chain_note, s.review_note,
 		s.created_at, s.reviewed_at, t.title, t.slug, t.reward, u.email, u.claim_code,
 		(SELECT COUNT(*) FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified')
 		FROM submissions s JOIN tasks t ON t.id = s.task_id JOIN users u ON u.id = s.user_id
-		WHERE s.status = 'pending' AND u.held = 0 ORDER BY s.id LIMIT 200`)
+		WHERE s.status = 'pending' AND u.held = 0
+		  AND ` + pred + ` (SELECT 1 FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified')
+		ORDER BY s.id LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -607,6 +614,22 @@ func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
 		out = append(out, &s)
 	}
 	return out, rows.Err()
+}
+
+// pendingSubmissions lists the queue's task evidence (up to 200 verified
+// accounts' rows, then up to 200 unverified accounts' rows). A held
+// account's is left out before the limit, and verified accounts' items are
+// queried separately so unverified accounts cannot push them out of sight.
+func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
+	ver, err := pendingSubmissionsByVerification(db, true)
+	if err != nil {
+		return nil, err
+	}
+	unver, err := pendingSubmissionsByVerification(db, false)
+	if err != nil {
+		return nil, err
+	}
+	return append(ver, unver...), nil
 }
 
 // reviewSubmission approves or rejects a pending submission. Approval credits

@@ -311,11 +311,17 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 			d.Items = append(d.Items, it)
 		}
 	}
-	subs, err := pendingSubmissions(a.db)
+	verSubs, err := pendingSubmissionsByVerification(a.db, true)
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
+	unverSubs, err := pendingSubmissionsByVerification(a.db, false)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	subs := append(verSubs, unverSubs...)
 	held := map[int64]bool{}
 	hrows, _ := a.db.Query("SELECT id FROM users WHERE held = 1")
 	for hrows != nil && hrows.Next() {
@@ -344,8 +350,12 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		add(queueItem{Kind: "bug", ID: b.ID, Title: b.Title, Detail: src, Link: fmt.Sprintf("/admin/bugs/%d", b.ID), UserID: b.UserID, Email: b.UserEmail, Held: held[b.UserID], At: b.CreatedAt})
 	}
-	reps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0")
-	for _, rp := range reps {
+	// Verified accounts' security reports take their own 200-row cap ahead
+	// of unverified accounts', so unverified reports cannot push a verified
+	// account's report out of the main queue.
+	verReps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0 AND EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = r.user_id AND v.status = 'verified')")
+	unverReps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0 AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = r.user_id AND v.status = 'verified')")
+	for _, rp := range append(verReps, unverReps...) {
 		add(queueItem{Kind: "security", ID: rp.ID, Title: rp.Title, Detail: "claimed " + rp.Severity + "; " + rp.CheckNote, Link: fmt.Sprintf("/admin/reports/%d", rp.ID), UserID: rp.UserID, Email: rp.UserEmail, Held: held[rp.UserID], At: rp.CreatedAt})
 	}
 	verifs, _ := pendingVerifications(a.db)
