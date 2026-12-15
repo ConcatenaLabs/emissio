@@ -441,7 +441,9 @@ func runCommand(db *sql.DB, cfg Config, args []string) {
 	case "backfill-x-ids":
 		// Run once on a database that holds X verifications made before
 		// the X account's id was kept (xid.go), as the service's user.
-		backfillXIDs(db, cfg.XBase, os.Stdout)
+		if _, _, err := backfillXIDs(db, cfg.XBase, os.Stdout); err != nil {
+			os.Exit(1)
+		}
 	case "createadmin":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: emissio createadmin <email>  (password read from stdin)")

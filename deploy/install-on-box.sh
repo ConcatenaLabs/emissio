@@ -21,10 +21,24 @@ echo "== guard-check =="
 bash deploy/guard-check-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio
 
 echo "== X account ids =="
-# Verified X rows from before the X account's id was kept get it now, read
-# from their posts, before the new revision starts; rows listed for a
-# reviewer are withdrawn from the desk, and do not stop the deploy.
-bash deploy/backfill-x-ids-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio /etc/emissio/emissio.env
+# Stop the running service before backfill so nothing writes an id-less X row
+# alongside it and there is no dual-writer WAL contention. Verified X rows
+# without an id get it read from their posts now; rows that cannot be filled
+# are listed for a reviewer to handle from the desk, and do not stop the
+# deploy. If backfill fails, restart the previous unit and abort without
+# installing.
+was_running=0
+if systemctl is-active --quiet emissio; then
+    was_running=1
+    systemctl stop emissio
+fi
+if ! bash deploy/backfill-x-ids-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio /etc/emissio/emissio.env; then
+    if [ "$was_running" -eq 1 ]; then
+        echo "backfill failed: restarting previous emissio service" >&2
+        systemctl start emissio
+    fi
+    exit 1
+fi
 
 echo "== install =="
 install -m 755 emissio /opt/emissio/emissio.new && mv -f /opt/emissio/emissio.new /opt/emissio/emissio

@@ -110,14 +110,14 @@ func TestBackfillXIDs(t *testing.T) {
 		t.Fatal("the desk does not count X rows without an id")
 	}
 	var out bytes.Buffer
-	stored, listed := backfillXIDs(e.app.db, e.app.cfg.XBase, &out)
+	stored, listed, err := backfillXIDs(e.app.db, e.app.cfg.XBase, &out)
 	t.Logf("backfill:\n%s", out.String())
-	if stored != 3 || listed != 2 || !strings.Contains(out.String(), "post NOT FOUND") || !strings.Contains(out.String(), "already vouches for verification") {
-		t.Fatalf("backfill: %d stored, %d listed", stored, listed)
+	if err != nil || stored != 3 || listed != 2 || !strings.Contains(out.String(), "post NOT FOUND") || !strings.Contains(out.String(), "already vouches for verification") {
+		t.Fatalf("backfill: %d stored, %d listed, err=%v", stored, listed, err)
 	}
 	out.Reset()
-	if stored, listed = backfillXIDs(e.app.db, e.app.cfg.XBase, &out); stored != 0 || listed != 2 {
-		t.Fatalf("second run: %d stored, %d listed", stored, listed)
+	if stored, listed, err = backfillXIDs(e.app.db, e.app.cfg.XBase, &out); err != nil || stored != 0 || listed != 2 {
+		t.Fatalf("second run: %d stored, %d listed, err=%v", stored, listed, err)
 	}
 	if q := get(t, desk.c, e.srv.URL+"/admin/queue"); !strings.Contains(q, "2 verified X accounts record no X account id") {
 		t.Fatal("the desk's count after the backfill is wrong")

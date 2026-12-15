@@ -328,6 +328,11 @@ type adminVerifRow struct {
 	ProfileURL string
 }
 
+type adminVerifsData struct {
+	Rows       []adminVerifRow
+	XWithoutID int64
+}
+
 func (a *App) handleAdminVerifications(w http.ResponseWriter, r *http.Request) {
 	verifs, err := pendingVerifications(a.db)
 	if err != nil {
@@ -338,7 +343,7 @@ func (a *App) handleAdminVerifications(w http.ResponseWriter, r *http.Request) {
 	for _, v := range verifs {
 		rows = append(rows, adminVerifRow{v, platformProfileURL(v.Platform, v.Handle)})
 	}
-	a.render(w, r, "admin_verifications", "Review verifications", rows)
+	a.render(w, r, "admin_verifications", "Review verifications", adminVerifsData{Rows: rows, XWithoutID: xRowsWithoutID(a.db)})
 }
 
 func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {

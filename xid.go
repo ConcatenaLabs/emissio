@@ -81,11 +81,13 @@ func xRowsWithoutID(q querier) int64 {
 // stores the author's id. A row whose post X no longer serves, or whose id
 // already vouches for another row, is listed for a reviewer and left as it
 // is. It changes nothing else, and running it again does only what is left.
-func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int) {
+// A non-nil error means reading the verifications failed; listed rows
+// return a nil error.
+func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int, err error) {
 	rows, err := db.Query("SELECT id, evidence FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = '' ORDER BY id")
 	if err != nil {
 		fmt.Fprintf(w, "cannot read the verifications: %v\n", err)
-		return 0, 0
+		return 0, 0, err
 	}
 	type row struct {
 		id       int64
@@ -94,9 +96,17 @@ func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int) {
 	var todo []row
 	for rows.Next() {
 		var r row
-		if rows.Scan(&r.id, &r.evidence) == nil {
-			todo = append(todo, r)
+		if err := rows.Scan(&r.id, &r.evidence); err != nil {
+			rows.Close()
+			fmt.Fprintf(w, "cannot read the verifications: %v\n", err)
+			return 0, 0, err
 		}
+		todo = append(todo, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fmt.Fprintf(w, "cannot read the verifications: %v\n", err)
+		return 0, 0, err
 	}
 	rows.Close()
 	for _, r := range todo {
@@ -130,7 +140,7 @@ func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int) {
 		stored++
 	}
 	fmt.Fprintf(w, "%d stored, %d for a reviewer, %d verified X rows without an id\n", stored, listed, xRowsWithoutID(db))
-	return stored, listed
+	return stored, listed, nil
 }
 
 // withdrawSchema guards the withdrawal's revocation of a verification

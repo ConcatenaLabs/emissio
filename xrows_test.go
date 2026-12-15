@@ -58,8 +58,8 @@ func TestXRowWithoutAnIDCannotVouchTwice(t *testing.T) {
 	}
 	// The backfill cannot fill it (its post is gone): a reviewer withdraws it.
 	var out bytes.Buffer
-	if stored, listed := backfillXIDs(e.app.db, e.app.cfg.XBase, &out); stored != 0 || listed != 1 {
-		t.Fatalf("backfill: %d stored, %d listed\n%s", stored, listed, out.String())
+	if stored, listed, err := backfillXIDs(e.app.db, e.app.cfg.XBase, &out); err != nil || stored != 0 || listed != 1 {
+		t.Fatalf("backfill: %d stored, %d listed, err=%v\n%s", stored, listed, err, out.String())
 	}
 	var oldVid int64
 	e.app.db.QueryRow("SELECT id FROM verifications WHERE user_id = ?", old.id).Scan(&oldVid)

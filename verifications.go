@@ -156,6 +156,9 @@ func reviewVerificationTx(tx *sql.Tx, verifID int64, approve bool, note string) 
 			if xIDVouches(tx, xid, verifID) != 0 {
 				return errXTaken
 			}
+			if n := xRowsWithoutID(tx); n > 0 {
+				return fmt.Errorf("%s: run backfill-x-ids or withdraw those rows before approving another X verification.", whyXRowsWithoutID(n))
+			}
 		}
 		newStatus = "verified"
 		_, err = tx.Exec("INSERT INTO ledger (user_id, amount, kind, ref_id, note, created_at) VALUES (?,?,?,?,?,?)",
