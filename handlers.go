@@ -912,7 +912,12 @@ func (a *App) handleVerify(w http.ResponseWriter, r *http.Request) {
 		// to the approval.
 		xid = res.XID
 		defer a.claims.lock("x-id:" + xid)()
-		if xIDVouches(a.db, xid, 0) != 0 {
+		other, err := xIDVouches(a.db, xid, 0)
+		if err != nil {
+			a.serverError(w, err)
+			return
+		}
+		if other != 0 {
 			a.redirect(w, r, "/account", "", xTakenText)
 			return
 		}

@@ -485,9 +485,17 @@ func (a *App) autoApproveVerificationTx(tx *sql.Tx, verifID, userID int64) (stri
 		// While a verified X row records no id, a new X account could be
 		// that row's renamed: a reviewer looks first.
 		var platform string
-		tx.QueryRow("SELECT platform FROM verifications WHERE id = ?", verifID).Scan(&platform)
-		if n := xRowsWithoutID(tx); platform == "x" && n > 0 {
-			why = whyXRowsWithoutID(n)
+		if err := tx.QueryRow("SELECT platform FROM verifications WHERE id = ?", verifID).Scan(&platform); err != nil {
+			return "", err
+		}
+		if platform == "x" {
+			n, err := xRowsWithoutID(tx)
+			if err != nil {
+				return "", err
+			}
+			if n > 0 {
+				why = whyXRowsWithoutID(n)
+			}
 		}
 	}
 	if why != "" {

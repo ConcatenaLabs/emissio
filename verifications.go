@@ -90,8 +90,33 @@ func verificationsOf(db *sql.DB, userID int64) ([]*Verification, error) {
 
 // pendingVerifications lists the queue's verification requests, a held
 // account's left out before the limit (the desk counts them apart).
+// Accounts that already hold a verified social account take their own
+// 200-row cap ahead of unverified accounts so unverified requests cannot
+// push them out of sight.
 func pendingVerifications(db *sql.DB) ([]*Verification, error) {
-	return queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0")
+	ver, err := queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0 AND EXISTS (SELECT 1 FROM verifications v2 WHERE v2.user_id = u.id AND v2.status = 'verified')")
+	if err != nil {
+		return nil, err
+	}
+	unver, err := queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0 AND NOT EXISTS (SELECT 1 FROM verifications v2 WHERE v2.user_id = u.id AND v2.status = 'verified')")
+	if err != nil {
+		return nil, err
+	}
+	if len(ver) == 0 {
+		return unver, nil
+	}
+	seen := make(map[int64]bool, len(ver))
+	for _, v := range ver {
+		seen[v.ID] = true
+	}
+	out := make([]*Verification, len(ver), len(ver)+len(unver))
+	copy(out, ver)
+	for _, v := range unver {
+		if !seen[v.ID] {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification, error) {
@@ -147,16 +172,26 @@ func reviewVerificationTx(tx *sql.Tx, verifID int64, approve bool, note string) 
 		// approval's transaction (verifications_x_id is the second guard).
 		var xid string
 		if platform == "x" {
-			tx.QueryRow("SELECT x_id FROM verifications WHERE id = ?", verifID).Scan(&xid)
+			if err := tx.QueryRow("SELECT x_id FROM verifications WHERE id = ?", verifID).Scan(&xid); err != nil {
+				return err
+			}
 			if xid == "" {
 				// Without the X account's id the row could not be matched
 				// against the next one: Re-check reads it from the post.
 				return errXNoID
 			}
-			if xIDVouches(tx, xid, verifID) != 0 {
+			other, err := xIDVouches(tx, xid, verifID)
+			if err != nil {
+				return err
+			}
+			if other != 0 {
 				return errXTaken
 			}
-			if n := xRowsWithoutID(tx); n > 0 {
+			n, err := xRowsWithoutID(tx)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
 				return fmt.Errorf("%s: run backfill-x-ids or withdraw those rows before approving another X verification.", whyXRowsWithoutID(n))
 			}
 		}

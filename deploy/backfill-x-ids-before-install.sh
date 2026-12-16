@@ -32,9 +32,11 @@ fi
 
 xbase=()
 if [ -n "$envfile" ] && [ -r "$envfile" ]; then
-    line=$(grep -E '^EMISSIO_X=' "$envfile" | tail -n 1 || true)
+    line=$(grep -E '^[[:blank:]]*EMISSIO_X=' "$envfile" | tail -n 1 || true)
     if [ -n "$line" ]; then
-        val=${line#EMISSIO_X=}
+        val=${line#*=}
+        while [[ "$val" == [[:blank:]]* ]]; do val=${val#?}; done
+        while [[ "$val" == *[[:blank:]] || "$val" == *$'\r' ]]; do val=${val%?}; done
         if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
             val=${val#\"}
             val=${val%\"}

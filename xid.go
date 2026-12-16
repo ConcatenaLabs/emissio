@@ -59,21 +59,29 @@ func migrateXIDs(db *sql.DB) error {
 }
 
 // xIDVouches gives the verified X row other than except that the X account
-// xid vouches with, or 0.
-func xIDVouches(q querier, xid string, except int64) int64 {
+// xid vouches with, or 0 when none vouches. Any real DB error is returned.
+func xIDVouches(q querier, xid string, except int64) (int64, error) {
 	if xid == "" {
-		return 0
+		return 0, nil
 	}
 	var id int64
-	q.QueryRow("SELECT id FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = ? AND id != ? LIMIT 1", xid, except).Scan(&id)
-	return id
+	err := q.QueryRow("SELECT id FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = ? AND id != ? LIMIT 1", xid, except).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // xRowsWithoutID counts the verified X rows that record no X account.
-func xRowsWithoutID(q querier) int64 {
+func xRowsWithoutID(q querier) (int64, error) {
 	var n int64
-	q.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = ''").Scan(&n)
-	return n
+	if err := q.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = ''").Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // backfillXIDs is `emissio backfill-x-ids`: for each verified X row with no
@@ -81,7 +89,7 @@ func xRowsWithoutID(q querier) int64 {
 // stores the author's id. A row whose post X no longer serves, or whose id
 // already vouches for another row, is listed for a reviewer and left as it
 // is. It changes nothing else, and running it again does only what is left.
-// A non-nil error means reading the verifications failed; listed rows
+// A non-nil error means reading or updating the database failed; listed rows
 // return a nil error.
 func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int, err error) {
 	rows, err := db.Query("SELECT id, evidence FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id = '' ORDER BY id")
@@ -126,20 +134,34 @@ func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int, err
 			listed++
 			continue
 		}
-		if other := xIDVouches(db, xid, r.id); other != 0 {
+		other, err := xIDVouches(db, xid, r.id)
+		if err != nil {
+			fmt.Fprintf(w, "verification %d: cannot check existing X accounts: %v\n", r.id, err)
+			return stored, listed, err
+		}
+		if other != 0 {
 			fmt.Fprintf(w, "verification %d: X account %s already vouches for verification %d: a reviewer must look (withdraw one of them)\n", r.id, xid, other)
 			listed++
 			continue
 		}
 		if _, err := db.Exec("UPDATE verifications SET x_id = ? WHERE id = ? AND x_id = ''", xid, r.id); err != nil {
-			fmt.Fprintf(w, "verification %d: X account %s not stored (%v): a reviewer must look\n", r.id, xid, err)
-			listed++
-			continue
+			if strings.Contains(err.Error(), "UNIQUE") {
+				fmt.Fprintf(w, "verification %d: X account %s already vouches for another verification (%v): a reviewer must look\n", r.id, xid, err)
+				listed++
+				continue
+			}
+			fmt.Fprintf(w, "verification %d: cannot store X account %s: %v\n", r.id, xid, err)
+			return stored, listed, err
 		}
 		fmt.Fprintf(w, "verification %d: X account %s stored\n", r.id, xid)
 		stored++
 	}
-	fmt.Fprintf(w, "%d stored, %d for a reviewer, %d verified X rows without an id\n", stored, listed, xRowsWithoutID(db))
+	left, err := xRowsWithoutID(db)
+	if err != nil {
+		fmt.Fprintf(w, "cannot count remaining X rows without an id: %v\n", err)
+		return stored, listed, err
+	}
+	fmt.Fprintf(w, "%d stored, %d for a reviewer, %d verified X rows without an id\n", stored, listed, left)
 	return stored, listed, nil
 }
 

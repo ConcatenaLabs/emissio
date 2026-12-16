@@ -27,7 +27,7 @@
     <p class="next">Next: <a href="{{base}}/tasks/{{.Next.Task.Slug}}">{{.Next.Task.Title}}</a>, <span class="gold">{{seq .Next.Task.Reward}} SEQ</span>{{if and (eq .Next.Status "rejected") (not .Held)}}<span class="small muted"> (submit it again)</span>{{end}}</p>
     <p class="step-action"><a class="btn" href="{{base}}/tasks/{{.Next.Task.Slug}}">Open the task</a> <a class="btn ghost" href="{{base}}/account">Your account</a></p>
     {{else}}
-    <p class="next">Every task is done or waiting. Bug reports and competitions still pay.</p>
+    <p class="next">Every task is done or waiting.{{if not .Held}} Bug reports and competitions still pay.{{end}}</p>
     <p class="step-action"><a class="btn ghost" href="{{base}}/account">Your account</a></p>
     {{end}}
     {{if and (not .Verified) (not .Held)}}
@@ -63,7 +63,7 @@
     {{range $d.WebTasks}}{{$st := ""}}{{if $me}}{{$st = index $me.Status .ID}}{{end}}
     <a class="tile{{if eq $st "approved"}} done{{end}}" href="{{base}}/tasks/{{.Slug}}">
       <span class="tile-title">{{.Title}}</span>
-      <span class="tile-foot"><span class="tile-reward">{{seq .Reward}} SEQ</span>{{if eq $st "approved"}}<span class="tile-state ok">Done</span>{{else if eq $st "pending"}}<span class="tile-state">Waiting for review</span>{{else if and (eq $st "awaiting-verification") .Cap (ge .Awarded .Cap)}}<span class="tile-state">Rewards all claimed</span>{{else if eq $st "awaiting-verification"}}<span class="tile-state">Passed, waiting for your verification</span>{{end}}</span>
+      <span class="tile-foot"><span class="tile-reward">{{seq .Reward}} SEQ</span>{{if eq $st "approved"}}<span class="tile-state ok">Done</span>{{else if eq $st "pending"}}<span class="tile-state">Waiting for review</span>{{else if and (eq $st "awaiting-verification") .Cap (ge .Awarded .Cap)}}<span class="tile-state">Rewards all claimed</span>{{else if eq $st "awaiting-verification"}}<span class="tile-state">{{if and $me $me.Held}}Passed{{else}}Passed, waiting for your verification{{end}}</span>{{end}}</span>
     </a>
     {{end}}
   </div>

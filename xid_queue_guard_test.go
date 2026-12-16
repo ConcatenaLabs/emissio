@@ -145,6 +145,60 @@ func TestVerifiedItemsNotBuriedByUnverifiedLimit200(t *testing.T) {
 			t.Fatal("verified account's security report was pushed out of the main queue by 205 unverified security reports")
 		}
 	})
+
+	t.Run("pending_verifications", func(t *testing.T) {
+		e := newGateEnv(t)
+		desk := e.admin()
+		// 201 older pending verifications from unverified accounts.
+		for i := 0; i < 201; i++ {
+			uid, err := createUser(e.app.db, fmt.Sprintf("unver_ver_%d@example.com", i), "h", fmt.Sprintf("v%09d", i), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.app.db.Exec(`INSERT INTO verifications (user_id, platform, handle, status, created_at)
+				VALUES (?, 'reddit', ?, 'pending', ?)`, uid, fmt.Sprintf("unver_v_%d", i), int64(i+1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 1 newer pending verification from an account that already has a verified row.
+		v := e.account("alreadyverified")
+		if _, err := e.app.db.Exec(`INSERT INTO verifications (user_id, platform, handle, status, created_at)
+			VALUES (?, 'reddit', 'alreadyver_r', 'verified', 1)`, v.id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.app.db.Exec(`INSERT INTO verifications (user_id, platform, handle, status, created_at)
+			VALUES (?, 'telegram', 'VERIFIED_PENDING_VERIF_MARKER', 'pending', 999)`, v.id); err != nil {
+			t.Fatal(err)
+		}
+
+		pend, err := pendingVerifications(e.app.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[int64]bool{}
+		found := false
+		for _, pv := range pend {
+			if seen[pv.ID] {
+				t.Fatalf("duplicate verification id %d returned by pendingVerifications", pv.ID)
+			}
+			seen[pv.ID] = true
+			if pv.Handle == "VERIFIED_PENDING_VERIF_MARKER" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("verified account's pending verification was starved behind 201 unverified pending verifications")
+		}
+
+		q := get(t, desk.c, e.srv.URL+"/admin/queue")
+		if !strings.Contains(q, "VERIFIED_PENDING_VERIF_MARKER") {
+			t.Fatal("verified account's pending verification missing from /admin/queue")
+		}
+		vp := get(t, desk.c, e.srv.URL+"/admin/verifications")
+		if !strings.Contains(vp, "VERIFIED_PENDING_VERIF_MARKER") {
+			t.Fatal("verified account's pending verification missing from /admin/verifications")
+		}
+	})
 }
 
 // 3. A held verified account sees no launch-payout promise, no "link one
@@ -191,6 +245,128 @@ func TestHeldAccountSentencesOnAccountTasksAndHome(t *testing.T) {
 	if !strings.Contains(acctAfter, "Your account qualifies for the launch payout.") {
 		t.Fatal("/account does not show launch-payout qualification after hold release")
 	}
+}
+
+// A held, unverified account sees no verification/payment promises and no
+// retry hints on /, /tasks, or a web-wallet task page; and the desk banner
+// for id-less verified X rows says new X approvals are blocked.
+func TestHeldUnverifiedAccountAndDeskXBanner(t *testing.T) {
+	t.Run("held_unverified_home_and_tasks", func(t *testing.T) {
+		e := newGateEnv(t)
+		desk := e.admin()
+		h := e.account("heldunver")
+		// Put an awaiting-verification submission on link-web-wallet (a web wallet
+		// tile on /) and a rejected submission on another task so Next is rejected.
+		var linkID, otherID int64
+		e.app.db.QueryRow("SELECT id FROM tasks WHERE slug = 'link-web-wallet'").Scan(&linkID)
+		e.app.db.QueryRow("SELECT id FROM tasks WHERE active = 1 AND id != ? ORDER BY sort, id LIMIT 1", linkID).Scan(&otherID)
+		e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) VALUES (?, ?, 'awaiting-verification', 1)", h.id, linkID)
+		e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, review_note, created_at) VALUES (?, ?, 'rejected', 'bad', 2)", h.id, otherID)
+		e.post(desk, fmt.Sprintf("/admin/users/%d/hold", h.id), url.Values{"hold": {"1"}, "note": {"duplicate operator"}})
+
+		for _, tc := range []struct {
+			path string
+			body string
+		}{
+			{"/", get(t, h.c, e.srv.URL+"/")},
+			{"/tasks", get(t, h.c, e.srv.URL+"/tasks")},
+		} {
+			for _, bad := range []string{
+				"Passed, waiting for your verification",
+				"submit it again",
+				"submit again",
+				"Try again",
+				"Link one social account",
+			} {
+				if strings.Contains(tc.body, bad) {
+					t.Errorf("%s shows %q to a held unverified account", tc.path, bad)
+				}
+			}
+		}
+
+		// Mark every active task as awaiting-verification so Next is nil ("Every task is done or waiting.").
+		e.app.db.Exec("UPDATE submissions SET status = 'awaiting-verification' WHERE user_id = ?", h.id)
+		rows, err := e.app.db.Query("SELECT id FROM tasks WHERE active = 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var taskIDs []int64
+		for rows.Next() {
+			var tid int64
+			rows.Scan(&tid)
+			taskIDs = append(taskIDs, tid)
+		}
+		rows.Close()
+		for _, tid := range taskIDs {
+			if tid == linkID || tid == otherID {
+				continue
+			}
+			e.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) VALUES (?, ?, 'awaiting-verification', 3)", h.id, tid)
+		}
+
+		for _, path := range []string{"/", "/tasks"} {
+			page := get(t, h.c, e.srv.URL+path)
+			if strings.Contains(page, "Bug reports and competitions still pay") {
+				t.Errorf("%s promises 'Bug reports and competitions still pay' to a held account", path)
+			}
+			if strings.Contains(page, "Passed, waiting for your verification") {
+				t.Errorf("%s shows 'Passed, waiting for your verification' to a held account", path)
+			}
+		}
+	})
+
+	t.Run("held_wallet_task_page", func(t *testing.T) {
+		r := newArcaRig(t)
+		r.app.db.Exec("UPDATE users SET held = 1 WHERE id = 1")
+
+		// Held + unverified on arca-roundtrip: must not print unverifiedline.
+		pUnver := get(t, r.client, r.srv.URL+"/tasks/web-wallet-roundtrip")
+		for _, bad := range []string{
+			"Tasks are credited, and Emissio's wallets pay",
+			"link one on your account page",
+			"Ask Emissio to pay",
+			"submit again",
+		} {
+			if strings.Contains(pUnver, bad) {
+				t.Errorf("held unverified wallet task page shows %q", bad)
+			}
+		}
+
+		// Held + verified + pending link-web-wallet: must not promise reviewer approval/payment.
+		r.app.db.Exec("INSERT INTO verifications (user_id, platform, handle, status, created_at) VALUES (1, 'reddit', 'heldarca_r', 'verified', 0)")
+		var linkTaskID int64
+		r.app.db.QueryRow("SELECT id FROM tasks WHERE check_kind = 'wallet-link'").Scan(&linkTaskID)
+		r.app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) VALUES (1, ?, 'pending', 1)", linkTaskID)
+		pPend := get(t, r.client, r.srv.URL+"/tasks/web-wallet-roundtrip")
+		if strings.Contains(pPend, "A reviewer approves it; this page then offers the payment") {
+			t.Error("held wallet task page promises 'A reviewer approves it; this page then offers the payment'")
+		}
+		if strings.Contains(pPend, "Ask Emissio to pay") {
+			t.Error("held wallet task page offers payment form")
+		}
+
+		// Held + verified + rejected link-web-wallet: must not say submit again.
+		r.app.db.Exec("UPDATE submissions SET status = 'rejected' WHERE user_id = 1 AND task_id = ?", linkTaskID)
+		pRej := get(t, r.client, r.srv.URL+"/tasks/web-wallet-roundtrip")
+		if strings.Contains(pRej, "submit again") {
+			t.Error("held wallet task page says 'submit again' on rejected link-web-wallet")
+		}
+	})
+
+	t.Run("desk_x_rows_without_id_banner", func(t *testing.T) {
+		e := newGateEnv(t)
+		desk := e.admin()
+		old := e.account("oldxbanner")
+		e.app.db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at)
+			VALUES (?, 'x', 'oldxbanner', 'https://x.com/oldxbanner/status/930001', 'verified', 0)`, old.id)
+		q := get(t, desk.c, e.srv.URL+"/admin/queue")
+		if strings.Contains(q, "every new X verification waits for a reviewer") {
+			t.Fatal("desk banner still says 'every new X verification waits for a reviewer'")
+		}
+		if !strings.Contains(q, "new X approvals are blocked") {
+			t.Fatal("desk banner does not state that new X approvals are blocked")
+		}
+	})
 }
 
 // 4. On a web-wallet pay task page, do not promise "A reviewer approves it"
@@ -336,6 +512,139 @@ func TestBackfillQuotedEnvSelectErrorAndInstallStop(t *testing.T) {
 		if x2 != id2 {
 			t.Fatalf("single-quoted EMISSIO_X did not backfill id: x2=%q (want %q)\nout:\n%s", x2, id2, out)
 		}
+
+		// Trailing spaces/tabs and CR around quoted (and unquoted) EMISSIO_X.
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{"double_trailing_spaces_cr", fmt.Sprintf("EMISSIO_X=%q  \r\n", srv.URL)},
+			{"leading_and_single_trailing_tab_cr", fmt.Sprintf("  \tEMISSIO_X='%s' \t\r\n", srv.URL)},
+			{"space_after_eq_double_cr", fmt.Sprintf("EMISSIO_X= %q\r\n", srv.URL)},
+			{"unquoted_trailing_space_cr", fmt.Sprintf("EMISSIO_X=%s \r\n", srv.URL)},
+		} {
+			db.Exec("UPDATE verifications SET x_id = '' WHERE user_id = ?", u2)
+			db.Close()
+			envFile := filepath.Join(dir, tc.name+".env")
+			os.WriteFile(envFile, []byte(tc.line), 0600)
+			out, err = exec.Command("bash", "deploy/backfill-x-ids-before-install.sh", bin, dbPath, me.Username, dir, envFile).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s backfill failed: %v\n%s", tc.name, err, out)
+			}
+			db, err = openDB(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x2 = ""
+			db.QueryRow("SELECT x_id FROM verifications WHERE user_id = ?", u2).Scan(&x2)
+			if x2 != id2 {
+				db.Close()
+				t.Fatalf("%s did not backfill id: x2=%q (want %q)\nout:\n%s", tc.name, x2, id2, out)
+			}
+		}
+	})
+
+	t.Run("update_error_exits_nonzero_while_duplicate_and_missing_stay_listed", func(t *testing.T) {
+		idDup := oldXID(94)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Query().Get("id") {
+			case "940001":
+				fmt.Fprintf(w, `{"__typename":"Tweet","text":"ok","user":{"screen_name":"d1","id_str":%q}}`, idDup)
+			case "940002":
+				fmt.Fprintf(w, `{"__typename":"Tweet","text":"ok","user":{"screen_name":"d2","id_str":%q}}`, idDup)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		// Genuine duplicate and missing post stay listed with err == nil.
+		dupDBPath := filepath.Join(dir, "dup.db")
+		db, err := openDB(dupDBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u1, _ := createUser(db, "d1@example.com", "h", "0000000111", "")
+		u2, _ := createUser(db, "d2@example.com", "h", "0000000112", "")
+		u3, _ := createUser(db, "d3@example.com", "h", "0000000113", "")
+		db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at) VALUES (?, 'x', 'd1', 'https://x.com/d1/status/940001', 'verified', 0)`, u1)
+		db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at) VALUES (?, 'x', 'd2', 'https://x.com/d2/status/940002', 'verified', 0)`, u2)
+		db.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at) VALUES (?, 'x', 'd3', 'https://x.com/d3/status/940099', 'verified', 0)`, u3)
+		var buf strings.Builder
+		stored, listed, err := backfillXIDs(db, srv.URL, &buf)
+		if err != nil || stored != 1 || listed != 2 {
+			db.Close()
+			t.Fatalf("duplicate + missing backfill: stored=%d listed=%d err=%v\n%s", stored, listed, err, buf.String())
+		}
+		db.Close()
+
+		// Real DB UPDATE failure via BEFORE UPDATE trigger returns non-nil error and non-zero CLI exit.
+		failDBPath := filepath.Join(dir, "update_fail.db")
+		fdb, err := openDB(failDBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fu, _ := createUser(fdb, "uf@example.com", "h", "0000000114", "")
+		fdb.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at) VALUES (?, 'x', 'd1', 'https://x.com/d1/status/940001', 'verified', 0)`, fu)
+		if _, err := fdb.Exec(`CREATE TRIGGER block_verif_update BEFORE UPDATE ON verifications BEGIN SELECT RAISE(ABORT, 'disk full'); END;`); err != nil {
+			fdb.Close()
+			t.Fatal(err)
+		}
+		var failBuf strings.Builder
+		if _, _, err := backfillXIDs(fdb, srv.URL, &failBuf); err == nil {
+			fdb.Close()
+			t.Fatalf("backfillXIDs swallowed DB UPDATE error and returned nil:\n%s", failBuf.String())
+		}
+		fdb.Close()
+
+		envFail := filepath.Join(dir, "fail.env")
+		os.WriteFile(envFail, []byte(fmt.Sprintf("EMISSIO_X=%s\n", srv.URL)), 0600)
+		if out, err := exec.Command("bash", "deploy/backfill-x-ids-before-install.sh", bin, failDBPath, me.Username, dir, envFail).CombinedOutput(); err == nil {
+			t.Fatalf("backfill-x-ids CLI exited 0 despite DB UPDATE error:\n%s", out)
+		}
+
+		// UNIQUE constraint violation during UPDATE stays listed with err == nil.
+		uniqDBPath := filepath.Join(dir, "update_unique.db")
+		udb, err := openDB(uniqDBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uu, _ := createUser(udb, "uu@example.com", "h", "0000000115", "")
+		udb.Exec(`INSERT INTO verifications (user_id, platform, handle, evidence, status, created_at) VALUES (?, 'x', 'd1', 'https://x.com/d1/status/940001', 'verified', 0)`, uu)
+		if _, err := udb.Exec(`CREATE TRIGGER sim_unique_race BEFORE UPDATE ON verifications BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: verifications.x_id'); END;`); err != nil {
+			udb.Close()
+			t.Fatal(err)
+		}
+		var uniqBuf strings.Builder
+		if stored, listed, err := backfillXIDs(udb, srv.URL, &uniqBuf); err != nil || stored != 0 || listed != 1 {
+			udb.Close()
+			t.Fatalf("UNIQUE constraint during UPDATE: stored=%d listed=%d err=%v\n%s", stored, listed, err, uniqBuf.String())
+		}
+		udb.Close()
+
+		// xIDVouches and xRowsWithoutID propagate DB errors (and sql.ErrNoRows returns 0, nil).
+		edb, err := openDB(filepath.Join(dir, "errprop.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := xIDVouches(edb, idDup, 0); err != nil || got != 0 {
+			edb.Close()
+			t.Fatalf("xIDVouches on empty table: got=%d err=%v, want 0, nil", got, err)
+		}
+		if got, err := xRowsWithoutID(edb); err != nil || got != 0 {
+			edb.Close()
+			t.Fatalf("xRowsWithoutID on empty table: got=%d err=%v, want 0, nil", got, err)
+		}
+		edb.Exec("DROP TABLE verifications")
+		if _, err := xIDVouches(edb, idDup, 0); err == nil {
+			edb.Close()
+			t.Fatal("xIDVouches swallowed DB error after DROP TABLE verifications")
+		}
+		if _, err := xRowsWithoutID(edb); err == nil {
+			edb.Close()
+			t.Fatal("xRowsWithoutID swallowed DB error after DROP TABLE verifications")
+		}
+		edb.Close()
 	})
 
 	t.Run("select_error_exits_nonzero", func(t *testing.T) {
@@ -387,12 +696,14 @@ func TestBackfillQuotedEnvSelectErrorAndInstallStop(t *testing.T) {
 		}
 		s := string(raw)
 		check := strings.Index(s, "guard-check-before-install.sh")
+		trapExit := strings.Index(s, "trap restore_emissio EXIT")
 		stop := strings.Index(s, "systemctl stop emissio")
 		fill := strings.Index(s, "backfill-x-ids-before-install.sh")
-		startOnFail := strings.Index(s, "systemctl start emissio")
 		install := strings.Index(s, "/opt/emissio/emissio.new")
-		if check < 0 || stop < check || fill < stop || startOnFail < fill || install < startOnFail {
-			t.Fatalf("install-on-box.sh ordering wrong: check=%d stop=%d fill=%d startOnFail=%d install=%d", check, stop, fill, startOnFail, install)
+		restart := strings.Index(s, "systemctl restart emissio")
+		restarted := strings.Index(s, "restarted=1")
+		if check < 0 || trapExit < check || stop < trapExit || fill < stop || install < fill || restart < install || restarted < restart {
+			t.Fatalf("install-on-box.sh ordering wrong: check=%d trap=%d stop=%d fill=%d install=%d restart=%d restarted=%d", check, trapExit, stop, fill, install, restart, restarted)
 		}
 		if strings.Contains(s, "rows listed for a\n# reviewer are withdrawn") || strings.Contains(s, "rows listed for a reviewer are withdrawn") {
 			t.Fatal("install-on-box.sh comment still falsely implies listed rows are automatically withdrawn")
@@ -430,6 +741,56 @@ func TestBackfillQuotedEnvSelectErrorAndInstallStop(t *testing.T) {
 		want := "is-active --quiet emissio\nstop emissio\nstart emissio"
 		if lines != want {
 			t.Fatalf("systemctl sequence on backfill failure:\ngot:\n%s\nwant:\n%s", lines, want)
+		}
+
+		// Simulate a failure AFTER a successful backfill (e.g. failing install
+		// or cp): the EXIT trap must restart emissio and exit non-zero.
+		endSystemd := strings.Index(s, "sleep 2")
+		if endSystemd < endBlock {
+			t.Fatal("could not locate sleep 2 after systemctl restart emissio")
+		}
+		fullBlock := s[startBlock:endSystemd]
+		for _, tc := range []struct {
+			name     string
+			failCmd  string
+			wantErr  bool
+			wantTail string
+		}{
+			{"install_fails_after_backfill", "install", true, "is-active --quiet emissio\nstop emissio\nstart emissio"},
+			{"cp_fails_after_backfill", "cp", true, "is-active --quiet emissio\nstop emissio\nstart emissio"},
+			{"restart_succeeds_no_extra_start", "", false, "is-active --quiet emissio\nstop emissio\ndaemon-reload\nenable emissio\nrestart emissio"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := t.TempDir()
+				logF := filepath.Join(d, "systemctl.log")
+				os.MkdirAll(filepath.Join(d, "deploy"), 0755)
+				os.WriteFile(filepath.Join(d, "systemctl"), []byte(fmt.Sprintf("#!/bin/bash\necho \"$*\" >> %q\nexit 0\n", logF)), 0755)
+				os.WriteFile(filepath.Join(d, "deploy", "backfill-x-ids-before-install.sh"), []byte("#!/bin/bash\nexit 0\n"), 0755)
+				for _, cmdName := range []string{"install", "mv", "chown", "find", "chmod", "cp"} {
+					exitCode := 0
+					if cmdName == tc.failCmd {
+						exitCode = 1
+					}
+					os.WriteFile(filepath.Join(d, cmdName), []byte(fmt.Sprintf("#!/bin/bash\nexit %d\n", exitCode)), 0755)
+				}
+				c := exec.Command("bash", "-euo", "pipefail", "-c", fullBlock)
+				c.Dir = d
+				c.Env = append(os.Environ(), "PATH="+d+":"+os.Getenv("PATH"))
+				out, err := c.CombinedOutput()
+				if tc.wantErr && err == nil {
+					t.Fatalf("%s exited 0 unexpectedly:\n%s", tc.name, out)
+				}
+				if !tc.wantErr && err != nil {
+					t.Fatalf("%s exited non-zero unexpectedly: %v\n%s", tc.name, err, out)
+				}
+				got, err := os.ReadFile(logF)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotLines := strings.TrimSpace(string(got)); gotLines != tc.wantTail {
+					t.Fatalf("%s systemctl log:\ngot:\n%s\nwant:\n%s", tc.name, gotLines, tc.wantTail)
+				}
+			})
 		}
 	})
 }

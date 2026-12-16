@@ -27,14 +27,22 @@
     <p class="muted">First <a href="{{base}}/tasks/link-web-wallet">link your web wallet</a> to this account.</p>
   {{else}}
     {{if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .Verified)}}
+      {{if $.Data.Held}}
+      <p class="small"><span class="pill rejected">held</span> {{$.Data.Contact}}</p>
+      {{else}}
       <p class="small">{{template "unverifiedline"}}</p>
+      {{end}}
     {{else if and (or (eq .Kind "arca-roundtrip") (eq .Kind "arca-invoice") (eq .Kind "arca-name")) (not .Sent) (not .LinkApproved)}}
       {{if .LinkFull}}
       <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved, and all rewards for that task have been claimed, so it cannot be approved right now.</p>
       {{else if eq .LinkStatus "rejected"}}
       <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved. Your link submission was rejected{{if not $.Data.Held}}; check its page to submit again{{end}}.</p>
       {{else if eq .LinkStatus "pending"}}
+      {{if $.Data.Held}}
+      <p class="small"><span class="pill rejected">held</span> {{$.Data.Contact}}</p>
+      {{else}}
       <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved. A reviewer approves it; this page then offers the payment.</p>
+      {{end}}
       {{else}}
       <p class="small">Emissio's wallet pays once your <a href="{{base}}/tasks/link-web-wallet">Link your web wallet</a> task is approved; open that task to see its status.</p>
       {{end}}

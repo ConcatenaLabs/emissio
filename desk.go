@@ -265,8 +265,10 @@ func (a *App) deskHealth() []deskLine {
 		}
 		rows.Close()
 	}
-	if n := xRowsWithoutID(a.db); n > 0 {
-		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id, so a new X account cannot be told apart from them: until none is left, every new X verification waits for a reviewer. emissio backfill-x-ids reads the ids from the posts; a row it cannot fill (its post gone, or its X account already vouching for another row) is withdrawn from its account's page.", n), true})
+	if n, err := xRowsWithoutID(a.db); err != nil {
+		out = append(out, deskLine{fmt.Sprintf("Could not count verified X accounts without an X account id (%v): new X approvals are blocked until the database can be read.", err), true})
+	} else if n > 0 {
+		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id, so a new X account cannot be told apart from them: new X approvals are blocked until those rows are filled or withdrawn. emissio backfill-x-ids reads the ids from the posts; a row it cannot fill (its post gone, or its X account already vouching for another row) is withdrawn from its account's page.", n), true})
 	}
 	var noID int
 	a.db.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'telegram' AND status = 'verified' AND evidence = ''").Scan(&noID)

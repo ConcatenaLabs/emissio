@@ -25,17 +25,23 @@ echo "== X account ids =="
 # alongside it and there is no dual-writer WAL contention. Verified X rows
 # without an id get it read from their posts now; rows that cannot be filled
 # are listed for a reviewer to handle from the desk, and do not stop the
-# deploy. If backfill fails, restart the previous unit and abort without
-# installing.
+# deploy. If backfill or any step before the restart fails, the EXIT trap
+# starts the previous unit again so emissio is never left stopped.
 was_running=0
+restarted=0
+restore_emissio() {
+    if [ "$was_running" -eq 1 ] && [ "$restarted" -eq 0 ]; then
+        systemctl start emissio || true
+    fi
+}
 if systemctl is-active --quiet emissio; then
     was_running=1
+    trap restore_emissio EXIT
     systemctl stop emissio
 fi
 if ! bash deploy/backfill-x-ids-before-install.sh emissio /var/lib/emissio/emissio.db emissio /opt/emissio /etc/emissio/emissio.env; then
     if [ "$was_running" -eq 1 ]; then
         echo "backfill failed: restarting previous emissio service" >&2
-        systemctl start emissio
     fi
     exit 1
 fi
@@ -53,6 +59,7 @@ cp deploy/emissio.service /etc/systemd/system/emissio.service
 systemctl daemon-reload
 systemctl enable emissio
 systemctl restart emissio
+restarted=1
 sleep 2
 systemctl --no-pager --lines=3 status emissio | head -6
 
