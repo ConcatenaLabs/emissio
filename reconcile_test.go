@@ -110,6 +110,7 @@ func (r *arcaRig) credits(subID int64) int {
 // is credited once.
 func TestReconcileCoinAcceptedElsewhere(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountVerified(t, r.app) // automatic credit needs a verified social account
 	if m := r.post("web-wallet-pay", "wallet", url.Values{}); !strings.Contains(m, "Your receive code from Emissio is below") {
 		t.Fatalf("code: %q", m)
 	}
@@ -160,6 +161,7 @@ func TestReconcileCoinAcceptedElsewhere(t *testing.T) {
 // the reviewer sees it.
 func TestNewCodeAndTwoCodes(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountVerified(t, r.app) // automatic credit needs a verified social account
 	r.post("web-wallet-pay", "wallet", url.Values{})
 	c1 := r.app.codeOf(1, "code")
 	page := get(t, r.client, r.srv.URL+"/tasks/web-wallet-pay")

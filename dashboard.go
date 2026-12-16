@@ -16,7 +16,22 @@ type stageProgress struct {
 
 type openTask struct {
 	Task   *Task
-	Status string // "", "pending" or "rejected"
+	Status string // "", "pending", "waiting", "awaiting-verification" or "rejected"
+}
+
+// waitingStatus says whether a submission in this status waits for
+// something (a reviewer, its evidence, its account's verification), so
+// that its task is not the next one to do.
+func waitingStatus(s string) bool {
+	return s == "pending" || s == "waiting" || s == statusAwaitingVerification
+}
+
+// statusWord is how a page names a submission's status.
+func statusWord(s string) string {
+	if s == statusAwaitingVerification {
+		return "awaiting verification"
+	}
+	return s
 }
 
 type earning struct {
@@ -37,7 +52,7 @@ type dashboard struct {
 
 var kindLabels = map[string]string{
 	"submission": "Tasks", "bug": "Bug reports", "report": "Security reports", "entry": "Competitions",
-	"verification": "Verified accounts", "referral": "Referrals", "referral-welcome": "Referrals",
+	"verification": "Verified accounts", "verification-revocation": "Verified accounts", "referral": "Referrals", "referral-welcome": "Referrals",
 	"adjustment": "Adjustments", "revocation": "Revoked task rewards", "payout": "Paid out", "presale": "Pre-sale",
 }
 
@@ -80,7 +95,7 @@ func loadDashboard(db *sql.DB, userID int64) (*dashboard, error) {
 			switch st {
 			case "approved":
 				d.Stages[i].Done++
-			case "pending", "waiting":
+			case "pending", "waiting", statusAwaitingVerification:
 				d.Stages[i].Pending++
 			}
 		}

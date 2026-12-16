@@ -59,6 +59,9 @@ type checkResult struct {
 	// Tx is the transaction the check judged, when it read one: the credit
 	// takes the evidence's funding from it rather than reading it again.
 	Tx *chainTx
+	// XID is the numeric id of the X account that wrote the post an X
+	// verification checked: what the account is, whatever it is named.
+	XID string
 }
 
 func pass(format string, args ...any) checkResult {

@@ -56,8 +56,8 @@ func (a *App) handleAdminReview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		back := "/admin/submissions"
-		if r.FormValue("back") == "/admin/queue" {
-			back = "/admin/queue"
+		if b := r.FormValue("back"); b == "/admin/queue" || strings.HasPrefix(b, "/admin/users/") {
+			back = b
 		}
 		a.redirect(w, r, back, fmt.Sprintf("Submission %d %sd.", id, action), "")
 	case "recheck":
@@ -328,6 +328,11 @@ type adminVerifRow struct {
 	ProfileURL string
 }
 
+type adminVerifsData struct {
+	Rows       []adminVerifRow
+	XWithoutID int64
+}
+
 func (a *App) handleAdminVerifications(w http.ResponseWriter, r *http.Request) {
 	verifs, err := pendingVerifications(a.db)
 	if err != nil {
@@ -338,7 +343,12 @@ func (a *App) handleAdminVerifications(w http.ResponseWriter, r *http.Request) {
 	for _, v := range verifs {
 		rows = append(rows, adminVerifRow{v, platformProfileURL(v.Platform, v.Handle)})
 	}
-	a.render(w, r, "admin_verifications", "Review verifications", rows)
+	xWithoutID, err := xRowsWithoutID(a.db)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	a.render(w, r, "admin_verifications", "Review verifications", adminVerifsData{Rows: rows, XWithoutID: xWithoutID})
 }
 
 func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +368,9 @@ func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {
 		if action == "approve" {
 			var userID int64
 			if a.db.QueryRow("SELECT user_id FROM verifications WHERE id = ?", id).Scan(&userID) == nil {
-				a.processReferrals(userID)
+				// The account's submissions that waited for it, then its
+				// referrals.
+				a.creditAwaiting(userID)
 			}
 		}
 		a.redirect(w, r, "/admin/verifications", fmt.Sprintf("Verification %d %sd.", id, action), "")
@@ -374,7 +386,13 @@ func (a *App) handleAdminVerifyReview(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, "/admin/verifications", "", "A Reddit app token was verified at submission; there is nothing to re-check.")
 			return
 		}
-		note := a.verifCheck(platform, handle, evidence, code).Note
+		res := a.verifCheck(platform, handle, evidence, code)
+		note := res.Note
+		// The check names the X account behind the post: kept for a row that
+		// has none, so the approval can match it.
+		if res.XID != "" {
+			a.db.Exec("UPDATE verifications SET x_id = ? WHERE id = ? AND x_id = ''", res.XID, id)
+		}
 		if _, err := a.db.Exec("UPDATE verifications SET check_note = ? WHERE id = ?", note, id); err != nil {
 			a.serverError(w, err)
 			return

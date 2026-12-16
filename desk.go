@@ -207,14 +207,21 @@ type queueItem struct {
 	Signals signals
 	At      int64
 	Sub     *Submission // task evidence, reviewed in place
+	CSRF    string      // the page's form token, for the forms in place
 }
 
 type queueData struct {
-	Items  []queueItem
-	Filter string
-	Counts map[string]int
-	Recent []*Submission // automatic approvals, newest first
-	Health []deskLine    // the state of what credits without a person
+	Outside outsideQueue // what waits outside the queue: for verification, and of held accounts
+	Watch   *watchPanel
+	Items   []queueItem
+	// Apart: tasks, bug reports and entries of accounts with no verified
+	// social account, and wallet reports with no account (ApartNoAccount).
+	Apart          []queueItem
+	ApartNoAccount int
+	Filter         string
+	Counts         map[string]int
+	Recent         []*Submission // automatic approvals, newest first
+	Health         []deskLine    // the state of what credits without a person
 }
 
 // deskLine is a line of the desk's health: Bad when it needs a person.
@@ -236,6 +243,7 @@ func (a *App) deskHealth() []deskLine {
 		{"verifications_telegram_id", "one Telegram account can verify two Emissio accounts if the bot and the form race"},
 		{"verifications_one_live", "an account can hold two live verifications of one platform"},
 		{"arca_codes_paid_leaf", "one coin can be recorded as the payment of two codes"},
+		{"verifications_x_id", "one X account can verify two Emissio accounts if two approvals race"},
 	} {
 		var n int
 		a.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", g.name).Scan(&n)
@@ -257,6 +265,11 @@ func (a *App) deskHealth() []deskLine {
 		}
 		rows.Close()
 	}
+	if n, err := xRowsWithoutID(a.db); err != nil {
+		out = append(out, deskLine{fmt.Sprintf("Could not count verified X accounts without an X account id (%v): new X approvals are blocked until the database can be read.", err), true})
+	} else if n > 0 {
+		out = append(out, deskLine{fmt.Sprintf("%d verified X accounts record no X account id, so a new X account cannot be told apart from them: new X approvals are blocked until those rows are filled or withdrawn. emissio backfill-x-ids reads the ids from the posts; backfill-x-ids only lists rows it cannot fill (its post gone, or its X account already vouching for another row); a reviewer must withdraw them from their account's page.", n), true})
+	}
 	var noID int
 	a.db.QueryRow("SELECT COUNT(*) FROM verifications WHERE platform = 'telegram' AND status = 'verified' AND evidence = ''").Scan(&noID)
 	if noID > 0 {
@@ -268,18 +281,49 @@ func (a *App) deskHealth() []deskLine {
 func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("kind")
 	d := queueData{Filter: filter, Counts: map[string]int{}}
+	// What an account with no verified social account (or a wallet report
+	// with no account) leaves for a reviewer is listed apart, below the
+	// queue: it is not refused, but it does not push the rest out of sight.
+	// Verifications, which are how an account becomes verified, and
+	// security reports, which must never be buried, stay in the queue.
+	verified := map[int64]bool{}
+	if vrows, err := a.db.Query("SELECT DISTINCT user_id FROM verifications WHERE status = 'verified'"); err == nil {
+		for vrows.Next() {
+			var id int64
+			if vrows.Scan(&id) == nil {
+				verified[id] = true
+			}
+		}
+		vrows.Close()
+	}
+	_, token, _ := a.currentUser(r)
 	add := func(it queueItem) {
+		it.CSRF = csrfToken(token)
+		if (it.Kind == "task" || it.Kind == "bug" || it.Kind == "entry") && !verified[it.UserID] {
+			it.Signals = signalsOf(a.db, it.UserID)
+			d.Apart = append(d.Apart, it)
+			if it.UserID == 0 {
+				d.ApartNoAccount++
+			}
+			return
+		}
 		d.Counts[it.Kind]++
 		if filter == "" || filter == it.Kind {
 			it.Signals = signalsOf(a.db, it.UserID)
 			d.Items = append(d.Items, it)
 		}
 	}
-	subs, err := pendingSubmissions(a.db)
+	verSubs, err := pendingSubmissionsByVerification(a.db, true)
 	if err != nil {
 		a.serverError(w, err)
 		return
 	}
+	unverSubs, err := pendingSubmissionsByVerification(a.db, false)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	subs := append(verSubs, unverSubs...)
 	held := map[int64]bool{}
 	hrows, _ := a.db.Query("SELECT id FROM users WHERE held = 1")
 	for hrows != nil && hrows.Next() {
@@ -291,7 +335,13 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		hrows.Close()
 	}
 	a.withWalletNotes(subs)
+	// The task submissions and verification requests of held accounts are
+	// counted apart (countOutside), not listed: a held account's items are
+	// decided together.
 	for _, s := range subs {
+		if held[s.UserID] {
+			continue
+		}
 		add(queueItem{Kind: "task", ID: s.ID, Title: s.TaskTitle, Detail: s.ChainNote, UserID: s.UserID, Email: s.UserEmail, Held: held[s.UserID], At: s.CreatedAt, Sub: s})
 	}
 	bugs, _ := queryBugs(a.db, "WHERE b.status = 'new' ORDER BY b.id")
@@ -302,12 +352,19 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		add(queueItem{Kind: "bug", ID: b.ID, Title: b.Title, Detail: src, Link: fmt.Sprintf("/admin/bugs/%d", b.ID), UserID: b.UserID, Email: b.UserEmail, Held: held[b.UserID], At: b.CreatedAt})
 	}
-	reps, _ := queryReports(a.db, "WHERE r.status = 'new'")
-	for _, rp := range reps {
+	// Verified accounts' security reports take their own 200-row cap ahead
+	// of unverified accounts', so unverified reports cannot push a verified
+	// account's report out of the main queue.
+	verReps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0 AND EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = r.user_id AND v.status = 'verified')")
+	unverReps, _ := queryReports(a.db, "WHERE r.status = 'new' AND u.held = 0 AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.user_id = r.user_id AND v.status = 'verified')")
+	for _, rp := range append(verReps, unverReps...) {
 		add(queueItem{Kind: "security", ID: rp.ID, Title: rp.Title, Detail: "claimed " + rp.Severity + "; " + rp.CheckNote, Link: fmt.Sprintf("/admin/reports/%d", rp.ID), UserID: rp.UserID, Email: rp.UserEmail, Held: held[rp.UserID], At: rp.CreatedAt})
 	}
 	verifs, _ := pendingVerifications(a.db)
 	for _, v := range verifs {
+		if held[v.UserID] {
+			continue
+		}
 		add(queueItem{Kind: "verification", ID: v.ID, Title: platformName(v.Platform) + " " + v.Handle, Detail: v.CheckNote, Link: "/admin/verifications", UserID: v.UserID, Email: v.UserEmail, Held: held[v.UserID], At: v.CreatedAt})
 	}
 	rrows, err := a.db.Query(`SELECT r.referee_id, r.referrer_id, u.email, r.note, r.created_at FROM referral_reviews r
@@ -342,14 +399,20 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 		JOIN competitions c ON c.id = e.comp_id JOIN users u ON u.id = e.user_id
 		WHERE e.place = 0 AND c.status != 'awarded' AND c.closes_at <= ? ORDER BY e.id`, now())
 	if err == nil {
+		// Read whole before any is added: add reads the database, which
+		// has one connection, held by these rows until they are closed.
+		var entries []queueItem
 		for erows.Next() {
 			var it queueItem
 			var title, slug, link string
 			erows.Scan(&it.ID, &it.UserID, &it.Email, &title, &slug, &link, &it.Detail, &it.At)
 			it.Kind, it.Title, it.Link, it.Held = "entry", title+": "+link, "/admin/competitions/"+slug, held[it.UserID]
-			add(it)
+			entries = append(entries, it)
 		}
 		erows.Close()
+		for _, it := range entries {
+			add(it)
+		}
 	}
 	rec, err := querySubmissions(a.db, "WHERE s.auto = 1 AND s.status = 'approved' ORDER BY s.reviewed_at DESC LIMIT 50")
 	if err != nil {
@@ -358,6 +421,11 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Recent = rec
 	d.Health = a.deskHealth()
+	if line := a.alarmLine(); line != nil {
+		d.Health = append([]deskLine{*line}, d.Health...)
+	}
+	d.Outside = countOutside(a.db)
+	d.Watch = a.watch()
 	a.render(w, r, "admin_queue", "Review queue", d)
 }
 

@@ -86,6 +86,7 @@ func TestCraftedScriptPaysNothing(t *testing.T) {
 // round trip, not one a payment name resolves to.
 func TestEmissioNeverPaysItsOwnCode(t *testing.T) {
 	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app) // Emissio's wallets pay a verified account with an approved link
 	r.post("web-wallet-pay", "wallet", url.Values{})
 	own := r.app.receiveCode(r.app.codeOf(1, "code"))
 	if m := r.post("web-wallet-roundtrip", "wallet", url.Values{"code": {own}}); !strings.Contains(m, "one of Emissio's own receive codes") {
@@ -215,7 +216,8 @@ func TestParallelRequestsKeepTheLimits(t *testing.T) {
 }
 
 // M2. A stranger's message files nothing on a held account: the bot sends
-// the sender to the form, and the owner's form files it for a reviewer.
+// the sender to the form, and the owner's form is refused, as every request
+// of a held account is.
 func TestBotFilesNothingAReviewerMustJudge(t *testing.T) {
 	g := newTgRig(t)
 	c, code, id := g.account(t, "held2@example.com", "10.4.0.2")
@@ -229,11 +231,11 @@ func TestBotFilesNothingAReviewerMustJudge(t *testing.T) {
 		t.Fatalf("answer: %q", a)
 	}
 	csrf := csrfOf(t, c, g.srv.URL+"/account")
-	if m := from(t, c, "10.4.0.2", g.srv.URL+"/account/verify", url.Values{"csrf": {csrf}, "platform": {"telegram"}, "handle": {"old_tg"}}); !strings.Contains(m, "Verification request received") {
+	if m := from(t, c, "10.4.0.2", g.srv.URL+"/account/verify", url.Values{"csrf": {csrf}, "platform": {"telegram"}, "handle": {"old_tg"}}); m != heldText {
 		t.Fatalf("form: %q", m)
 	}
-	if st, _, note := g.verif(id); st != "pending" || !strings.Contains(note, "the account is held") {
-		t.Fatalf("form: %s %q", st, note)
+	if st, _, _ := g.verif(id); st != "" {
+		t.Fatalf("form filed %s on a held account", st)
 	}
 }
 
@@ -402,6 +404,7 @@ func TestDeadPollerShowsOnTheDesk(t *testing.T) {
 func TestHandCorrectedCodes(t *testing.T) {
 	for _, handLeaf := range []string{"change", ""} {
 		r := newArcaRig(t)
+		everyAccountVerified(t, r.app) // automatic credit needs a verified social account
 		r.post("web-wallet-pay", "wallet", url.Values{})
 		c := r.app.codeOf(1, "code")
 		pay := synthRecord(t, nil, c.Owner, c.OwnerNonce, nil)

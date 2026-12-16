@@ -58,7 +58,17 @@ type Config struct {
 	Wallet         string
 	WalletAssets   []string // assets it may pay in; empty: any it holds
 	WalletDailyCap int64
-	WalletFeeRate  string // reference units per vbyte, converted to the fee asset by the node
+	// AutoDailyAlarm is the whole SEQ of automatic credits in one UTC day
+	// past which the desk raises an alarm; 0: none. It holds nothing back.
+	AutoDailyAlarm int64
+	// Contact is how a held account may ask about its hold, shown as
+	// given; empty: the refusal stands alone.
+	Contact string
+	// The desk's watch panel: a day with more registrations than RegBurst
+	// is marked, and an account credited automatically more than
+	// AutoBurst times within its first 24 hours is listed.
+	RegBurst, AutoBurst int64
+	WalletFeeRate       string // reference units per vbyte, converted to the fee asset by the node
 
 	// Emissio's arca wallet (arcawallet.go): the arca command line and its
 	// directory. Empty: the web wallet tasks that need Emissio as the
@@ -173,6 +183,10 @@ func loadConfig() Config {
 	cfg.PayoutPoll = time.Duration(secs) * time.Second
 	cfg.PayoutLaunchKey = envOr("EMISSIO_PAYOUT_LAUNCH_KEY", "0") == "1"
 	cfg.WalletDailyCap, _ = strconv.ParseInt(envOr("EMISSIO_WALLET_DAILY_CAP", "200"), 10, 64)
+	cfg.AutoDailyAlarm, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_DAILY_ALARM", "2000"), 10, 64)
+	cfg.Contact = strings.TrimSpace(envOr("EMISSIO_CONTACT", ""))
+	cfg.RegBurst, _ = strconv.ParseInt(envOr("EMISSIO_REG_BURST", "20"), 10, 64)
+	cfg.AutoBurst, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_BURST", "8"), 10, 64)
 	return cfg
 }
 
@@ -228,14 +242,16 @@ func NewApp(cfg Config, db *sql.DB) *App {
 
 func parseTemplates(cfg Config) map[string]*template.Template {
 	funcs := template.FuncMap{
-		"base":        func() string { return cfg.BasePath },
-		"connectors":  func() string { return strings.Join(cfg.Connectors, ",") },
-		"seq":         formatSEQ,
-		"credited":    func(m string) bool { return strings.HasPrefix(m, "Checked and credited") },
-		"needsnotes":  needsNotes,
-		"proofrule":   proofRule,
-		"usd":         formatUSD,
-		"launchprice": func() string { return strconv.FormatFloat(launchPriceUSD, 'f', -1, 64) },
+		"base":         func() string { return cfg.BasePath },
+		"connectors":   func() string { return strings.Join(cfg.Connectors, ",") },
+		"seq":          formatSEQ,
+		"credited":     func(m string) bool { return strings.HasPrefix(m, "Checked and credited") },
+		"statusword":   statusWord,
+		"platformname": platformName,
+		"needsnotes":   needsNotes,
+		"proofrule":    proofRule,
+		"usd":          formatUSD,
+		"launchprice":  func() string { return strconv.FormatFloat(launchPriceUSD, 'f', -1, 64) },
 		"date": func(ts int64) string {
 			if ts == 0 {
 				return ""
@@ -400,7 +416,7 @@ func main() {
 	seedDB(db)
 
 	if len(os.Args) > 1 {
-		runCommand(db, os.Args[1:])
+		runCommand(db, cfg, os.Args[1:])
 		return
 	}
 
@@ -420,8 +436,14 @@ func main() {
 	log.Fatal(srv.ListenAndServe())
 }
 
-func runCommand(db *sql.DB, args []string) {
+func runCommand(db *sql.DB, cfg Config, args []string) {
 	switch args[0] {
+	case "backfill-x-ids":
+		// Run once on a database that holds X verifications made before
+		// the X account's id was kept (xid.go), as the service's user.
+		if _, _, err := backfillXIDs(db, cfg.XBase, os.Stdout); err != nil {
+			os.Exit(1)
+		}
 	case "createadmin":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, "usage: emissio createadmin <email>  (password read from stdin)")
@@ -507,6 +529,7 @@ func (a *App) routes() http.Handler {
 
 	mux.HandleFunc("GET /admin", a.admin(a.handleAdminHome))
 	mux.HandleFunc("GET /admin/queue", a.admin(a.handleAdminQueue))
+	mux.HandleFunc("POST /admin/queue/reject-held", a.admin(a.handleAdminRejectHeld))
 	mux.HandleFunc("GET /admin/users/{id}", a.admin(a.handleAdminUser))
 	mux.HandleFunc("POST /admin/users/{id}/hold", a.admin(a.handleAdminHold))
 	mux.HandleFunc("POST /admin/users/{id}/clear-links", a.admin(a.handleAdminClearLinks))
@@ -530,6 +553,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /admin/bugs/{id}/review", a.admin(a.handleAdminBugReview))
 	mux.HandleFunc("GET /admin/verifications", a.admin(a.handleAdminVerifications))
 	mux.HandleFunc("POST /admin/verifications/{id}/review", a.admin(a.handleAdminVerifyReview))
+	mux.HandleFunc("POST /admin/verifications/{id}/withdraw", a.admin(a.handleAdminWithdrawVerification))
 	mux.HandleFunc("GET /admin/users", a.admin(a.handleAdminUsers))
 	mux.HandleFunc("POST /admin/adjust", a.admin(a.handleAdminAdjust))
 	mux.HandleFunc("POST /admin/users/{id}/reset-link", a.admin(a.handleAdminResetLink))

@@ -68,6 +68,7 @@ func mustURL(s string) *url.URL { u, _ := url.Parse(s); return u }
 
 func TestAdminDesk(t *testing.T) {
 	app, srv, admin := newTestServer(t)
+	everyAccountVerified(t, app) // an unverified account's items are listed apart
 	register(t, admin, srv.URL, "admin@x.io")
 	app.db.Exec("UPDATE users SET is_admin = 1 WHERE id = 1")
 	csrf := csrfOf(t, admin, srv.URL+"/admin/queue")

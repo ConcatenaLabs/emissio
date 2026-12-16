@@ -271,6 +271,13 @@ func (a *App) handlePaymentRequest(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, back) {
 		return
 	}
+	if a.refuseHeld(w, r, user, back) {
+		return
+	}
+	if !hasVerified(a.db, user.ID) {
+		a.redirect(w, r, back, "", walletUnverifiedText)
+		return
+	}
 	if !task.Active || (task.Cap > 0 && task.Awarded >= task.Cap) {
 		a.redirect(w, r, back, "", "This task is closed.")
 		return

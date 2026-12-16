@@ -204,6 +204,7 @@ func isTestText(s string) bool {
 
 type newBug struct {
 	Test                          bool // filed by our own automated check
+	Withheld                      bool // sent by a wallet for a held account: kept, never queued
 	UserID                        int64
 	Source, Surface, Title        string
 	Steps, Expected, Actual, Meta string
@@ -221,6 +222,9 @@ func createBug(db *sql.DB, b newBug) (int64, error) {
 	status := "new"
 	if b.Test {
 		status = "test"
+	}
+	if b.Withheld {
+		status = "withheld"
 	}
 	res, err := tx.Exec(`INSERT INTO bugs (status, user_id, source, surface, title, steps, expected, actual, meta, ip, body_hash, created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -362,6 +366,9 @@ func (a *App) handleBugSubmit(w http.ResponseWriter, r *http.Request) {
 	if !a.gate(w, r, user, "/bugs") {
 		return
 	}
+	if a.refuseHeld(w, r, user, "/bugs") {
+		return
+	}
 	surface := r.FormValue("surface")
 	known := false
 	for _, s := range bugSurfaces {
@@ -374,7 +381,7 @@ func (a *App) handleBugSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var today int64
-	a.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND created_at > ?", user.ID, now()-86400).Scan(&today)
+	a.db.QueryRow("SELECT COUNT(*) FROM bugs WHERE user_id = ? AND source = 'form' AND created_at > ?", user.ID, now()-86400).Scan(&today)
 	if today >= bugsPerDay {
 		a.redirect(w, r, "/bugs", "", fmt.Sprintf("You have filed %d reports today, the daily limit. File the rest tomorrow.", bugsPerDay))
 		return
@@ -592,10 +599,18 @@ func (a *App) handleIntake(w http.ResponseWriter, r *http.Request) {
 	}
 	account := "none"
 	var userID int64
+	// A held account's report is answered exactly as any other, so the
+	// answer tells a stranger with its public code nothing, and kept
+	// outside the queue (status withheld): it files nothing a reviewer must
+	// judge, from the wallet as from the form.
+	var withheld bool
 	if code != "" {
 		account = "unknown"
-		if claimCodeRe.MatchString(code) && a.db.QueryRow("SELECT id FROM users WHERE claim_code = ?", code).Scan(&userID) == nil {
-			if ok, wait := a.intakeCodeLimit.allow(code, at); !ok {
+		if claimCodeRe.MatchString(code) && a.db.QueryRow("SELECT id, held FROM users WHERE claim_code = ?", code).Scan(&userID, &withheld) == nil {
+			// An account's allowance is counted per sending address, so a
+			// stranger who sends reports with someone's public code uses up
+			// only their own address's share of it.
+			if ok, wait := a.intakeCodeLimit.allow(code+"|"+ip, at); !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 				fail(http.StatusTooManyRequests, "Too many reports from here. Try again later.")
 				return
@@ -649,7 +664,7 @@ func (a *App) handleIntake(w http.ResponseWriter, r *http.Request) {
 		title = title[:80] + "…"
 	}
 	test := in.Test || isTestText(desc)
-	id, err := createBug(a.db, newBug{Test: test, UserID: userID, Source: "wallet", Surface: in.Wallet, Title: title, Steps: desc, Meta: string(mb), IP: ip})
+	id, err := createBug(a.db, newBug{Test: test, Withheld: withheld && !test, UserID: userID, Source: "wallet", Surface: in.Wallet, Title: title, Steps: desc, Meta: string(mb), IP: ip})
 	if err != nil {
 		a.intakeJSON(w, http.StatusInternalServerError, map[string]string{"error": "The report could not be stored. Try again in a moment."})
 		return

@@ -51,7 +51,8 @@ that must not regress:
 - **A credit lands inside the same transaction as the status change it follows**, and partial
   unique indexes on `(kind, ref_id)` are what make double credits impossible — one credit per
   submission, entry, report, verification and referral. One txid can only ever be evidence for one
-  account, and a social account can vouch for exactly one Emissio account, ever. If you touch the
+  account, and a social account can vouch for exactly one Emissio account, ever: keyed on what
+  the platform cannot change (Telegram's and X's numeric ids, Reddit's username). If you touch the
   credit paths, keep the guard in the schema rather than moving it into application code.
 - **A submission's claim is one step.** Between the queries that an account's task and a txid
   are unclaimed and the insert, the evidence check waits on the explorer; `claimLocks`
@@ -62,9 +63,12 @@ that must not regress:
   verified social platform and 50 SEQ each earned from tasks, competitions, security reports or
   positive admin adjustments; referral and pre-sale credits do not count toward that, and a
   referrer is capped at 20.
-- **A verified platform is required to receive the launch payout and to earn referral rewards, but
-  not to earn at all.** Blocking earning would cost onboarding; gating the payout is what actually
-  matters.
+- **A verified platform is required to receive the launch payout, to earn referral rewards, and for
+  an automatic credit of task evidence.** Passing evidence of an account without one waits, outside
+  the reviewer's queue, and is credited when a verification is approved (`creditAwaiting`): an
+  operator can vary a mailbox, a network address and a browser per account at no cost, but not an
+  aged social account that vouches for one account ever. The tester loses nothing by verifying
+  later, so onboarding is not blocked.
 - **Mainnet payout addresses are validated with a full checksum check**, and the error messages
   deliberately distinguish testnet (`tb1`), confidential (`sqb1`), Liquid and legacy formats.
   Sequentia uses Bitcoin's seed phrases, derivation and address formats, so an audited Bitcoin
@@ -87,8 +91,10 @@ Keep it that way.
   at once. Never route a check's failure to a reviewer.
 - **A passing check credits through `autocredit.go`, and nothing else credits automatically**
   (a referral payment included).
-  It reads the hold and the uncleared shared signals inside the approval's transaction, so a
-  hold or a link that lands while a check runs counts. That boundary, the registration limits
+  It reads the capped task's places, the hold, the account's verification and the uncleared
+  shared signals inside the approval's transaction, so a hold, a link or a place taken while a
+  check runs counts. No day's total holds a credit back: a person made to wait cannot be given the
+  time back, a wrong credit can be revoked, so the desk raises an alarm instead. That boundary, the registration limits
   and the email gate are what stand between a farm and the ledger: a new automatic credit path
   goes through it, never around it. The database has one connection, so code inside that
   transaction queries through the transaction, never through `a.db` (it would deadlock).

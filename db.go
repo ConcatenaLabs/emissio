@@ -175,6 +175,10 @@ func openDB(path string) (*sql.DB, error) {
 	db.Exec("ALTER TABLE tasks ADD COLUMN surface TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE tasks ADD COLUMN check_kind TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE submissions ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+	// The waiting poller's release reads, on every pass, the verified
+	// accounts that still have submissions waiting for verification.
+	db.Exec("CREATE INDEX IF NOT EXISTS submissions_awaiting ON submissions(user_id) WHERE status = 'awaiting-verification'")
+	db.Exec("CREATE INDEX IF NOT EXISTS verifications_verified_user ON verifications(user_id) WHERE status = 'verified'")
 	if _, err := db.Exec(counterpartySchema + signalSchema + deskSchema + walletLinkSchema + arcaSchema + arcaCoinSchema + btcNodeSchema); err != nil {
 		panic(err)
 	}
@@ -209,6 +213,12 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateXIDs(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// A day's total no longer holds credits back; its marker has no reader.
+	db.Exec("DELETE FROM kv WHERE key = 'auto_ceiling_day'")
 	// One live verification per account and platform. A database that
 	// already holds two cannot take the index; it is then left without it,
 	// loudly, and the per-account lock in handleVerify still serialises
@@ -223,7 +233,8 @@ func openDB(path string) (*sql.DB, error) {
 // guardConflicts lists, for each guard of the ledger, the groups of row ids
 // that keep it from being created: one coin recorded as the payment of two
 // codes (arca_codes_paid_leaf), one Telegram account verifying two Emissio
-// accounts (verifications_telegram_id). A Telegram row's account is its
+// accounts (verifications_telegram_id), one X account verifying two
+// (verifications_x_id). A Telegram row's account is its
 // recorded id, or the id its check note names as migrateTelegramIDs reads
 // it, so the result is the same before the migration as after: the start-up
 // refusal and `emissio guard-check` both name rows from here.
@@ -280,6 +291,31 @@ func guardConflicts(db *sql.DB) (map[string][][]int64, error) {
 	}
 	rows.Close()
 	group("verifications_telegram_id", byID, order)
+	// An X row's account is its recorded id; a database from before the
+	// column has none to conflict.
+	var hasXID int
+	db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('verifications') WHERE name = 'x_id'").Scan(&hasXID)
+	if hasXID > 0 {
+		rows, err = db.Query("SELECT id, x_id FROM verifications WHERE platform = 'x' AND status = 'verified' AND x_id != '' ORDER BY id")
+		if err != nil {
+			return nil, err
+		}
+		byX, xorder := map[string][]int64{}, []string{}
+		for rows.Next() {
+			var id int64
+			var xid string
+			if err := rows.Scan(&id, &xid); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if byX[xid] == nil {
+				xorder = append(xorder, xid)
+			}
+			byX[xid] = append(byX[xid], id)
+		}
+		rows.Close()
+		group("verifications_x_id", byX, xorder)
+	}
 	return out, nil
 }
 
@@ -319,7 +355,7 @@ func guardCheck(path string, w io.Writer) int {
 		return 2
 	}
 	code := 0
-	for _, index := range []string{"arca_codes_paid_leaf", "verifications_telegram_id"} {
+	for _, index := range []string{"arca_codes_paid_leaf", "verifications_telegram_id", "verifications_x_id"} {
 		var n int
 		db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", index).Scan(&n)
 		g := found[index]
@@ -341,7 +377,10 @@ func guardCheck(path string, w io.Writer) int {
 	return code
 }
 
-func now() int64 { return time.Now().Unix() }
+func now() int64 { return clock().Unix() }
+
+// clock is the time now() reads: a test moves it to another day.
+var clock = time.Now
 
 type User struct {
 	ID               int64
@@ -504,6 +543,7 @@ type Submission struct {
 	UserEmail  string
 	ClaimCode  string
 	VerifCount int64  // submitter's verified platforms (pending queue only)
+	TaskFull   bool   // the task is capped and every place is taken (submissionsOf only)
 	Wallet     string // a web wallet task: what Emissio's wallet holds for it (walletNote)
 }
 
@@ -524,7 +564,8 @@ func latestSubmission(db *sql.DB, userID, taskID int64) (*Submission, error) {
 
 func submissionsOf(db *sql.DB, userID int64) ([]*Submission, error) {
 	rows, err := db.Query(`SELECT s.id, s.user_id, s.task_id, s.txid, s.notes, s.status, s.chain_note, s.review_note,
-		s.created_at, s.reviewed_at, t.title, t.slug, t.reward
+		s.created_at, s.reviewed_at, t.title, t.slug, t.reward,
+		t.cap > 0 AND (SELECT COUNT(*) FROM submissions x WHERE x.task_id = t.id AND x.status = 'approved') >= t.cap
 		FROM submissions s JOIN tasks t ON t.id = s.task_id
 		WHERE s.user_id = ? ORDER BY s.id DESC`, userID)
 	if err != nil {
@@ -535,7 +576,7 @@ func submissionsOf(db *sql.DB, userID int64) ([]*Submission, error) {
 	for rows.Next() {
 		var s Submission
 		if err := rows.Scan(&s.ID, &s.UserID, &s.TaskID, &s.Txid, &s.Notes, &s.Status, &s.ChainNote, &s.ReviewNote,
-			&s.CreatedAt, &s.ReviewedAt, &s.TaskTitle, &s.TaskSlug, &s.TaskReward); err != nil {
+			&s.CreatedAt, &s.ReviewedAt, &s.TaskTitle, &s.TaskSlug, &s.TaskReward, &s.TaskFull); err != nil {
 			return nil, err
 		}
 		out = append(out, &s)
@@ -543,12 +584,22 @@ func submissionsOf(db *sql.DB, userID int64) ([]*Submission, error) {
 	return out, rows.Err()
 }
 
-func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
+// pendingSubmissionsByVerification lists up to 200 pending task submissions
+// of non-held accounts, either verified (verified=true) or unverified
+// (verified=false), oldest first. Splitting in SQL before the limit keeps
+// unverified accounts from pushing verified accounts' items out of sight.
+func pendingSubmissionsByVerification(db *sql.DB, verified bool) ([]*Submission, error) {
+	pred := "NOT EXISTS"
+	if verified {
+		pred = "EXISTS"
+	}
 	rows, err := db.Query(`SELECT s.id, s.user_id, s.task_id, s.txid, s.notes, s.status, s.chain_note, s.review_note,
 		s.created_at, s.reviewed_at, t.title, t.slug, t.reward, u.email, u.claim_code,
 		(SELECT COUNT(*) FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified')
 		FROM submissions s JOIN tasks t ON t.id = s.task_id JOIN users u ON u.id = s.user_id
-		WHERE s.status = 'pending' ORDER BY s.id LIMIT 200`)
+		WHERE s.status = 'pending' AND u.held = 0
+		  AND ` + pred + ` (SELECT 1 FROM verifications v WHERE v.user_id = s.user_id AND v.status = 'verified')
+		ORDER BY s.id LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -563,6 +614,22 @@ func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
 		out = append(out, &s)
 	}
 	return out, rows.Err()
+}
+
+// pendingSubmissions lists the queue's task evidence (up to 200 verified
+// accounts' rows, then up to 200 unverified accounts' rows). A held
+// account's is left out before the limit, and verified accounts' items are
+// queried separately so unverified accounts cannot push them out of sight.
+func pendingSubmissions(db *sql.DB) ([]*Submission, error) {
+	ver, err := pendingSubmissionsByVerification(db, true)
+	if err != nil {
+		return nil, err
+	}
+	unver, err := pendingSubmissionsByVerification(db, false)
+	if err != nil {
+		return nil, err
+	}
+	return append(ver, unver...), nil
 }
 
 // reviewSubmission approves or rejects a pending submission. Approval credits
@@ -580,6 +647,9 @@ func reviewSubmission(db *sql.DB, subID int64, approve bool, note string) error 
 	return tx.Commit()
 }
 
+// errTaskFull refuses an approval past a capped task's last place.
+var errTaskFull = errors.New("All rewards for this task have been claimed: raise its cap in the task editor to approve this one.")
+
 // reviewSubmissionTx is reviewSubmission inside a caller's transaction.
 func reviewSubmissionTx(tx *sql.Tx, subID int64, approve bool, note string) error {
 	var err error
@@ -590,11 +660,21 @@ func reviewSubmissionTx(tx *sql.Tx, subID int64, approve bool, note string) erro
 	if err != nil {
 		return err
 	}
-	if status != "pending" {
+	// A reviewer may decide a submission that waits for its account's
+	// verification as one in the queue.
+	if status != "pending" && status != statusAwaitingVerification {
 		return fmt.Errorf("submission %d is already %s", subID, status)
 	}
 	newStatus := "rejected"
 	if approve {
+		// A capped task's places are counted here, in the transaction that
+		// credits, however the approval comes: a reviewer who means to pay
+		// past the cap raises it in the task editor first.
+		if full, err := taskFullTx(tx, subID); err != nil {
+			return err
+		} else if full {
+			return errTaskFull
+		}
 		newStatus = "approved"
 		var reward int64
 		var title string

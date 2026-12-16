@@ -9,7 +9,81 @@
 </p>
 {{if not .Data.Items}}<p class="muted">Nothing waiting.</p>{{end}}
 {{range .Data.Health}}<p class="small{{if .Bad}} flash err{{end}}">{{.Text}}</p>{{end}}
-{{range .Data.Items}}
+{{with .Data.Outside}}
+{{if .AwaitItems}}
+<details data-awaiting>
+  <summary><span class="pill awaiting-verification">awaiting verification</span> <strong>{{.AwaitItems}} passed items wait for {{.AwaitAccounts}} accounts to verify</strong></summary>
+  <div class="inner"><p class="small">Their checks passed, and nothing is credited until the account has a verified social account; then each is credited at once, oldest first. They are not in the queue. To decide one by hand, open its account: its submissions can be approved or rejected there.</p></div>
+</details>
+{{end}}
+{{if or .HeldSubs .HeldVerifs}}
+<details data-held>
+  <summary><span class="pill rejected">held</span> <strong>{{.HeldSubs}} submissions and {{.HeldVerifs}} verification requests of {{.HeldAccounts}} held accounts</strong></summary>
+  <div class="inner">
+    <p class="small">A held account can submit nothing new. These were filed before it was held. Each account's page lists its items.</p>
+    <form method="post" action="{{base}}/admin/queue/reject-held" class="inline-form">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="maxsub" value="{{.HeldMaxSub}}">
+      <input type="hidden" name="maxverif" value="{{.HeldMaxVerif}}">
+      <input type="hidden" name="set" value="{{.HeldSet}}">
+      <button class="btn danger small" type="submit">Reject all {{.HeldItems}} items of held accounts</button>
+    </form>
+  </div>
+</details>
+{{end}}
+{{end}}
+{{range .Data.Items}}{{template "queueitem" .}}{{end}}
+{{with .Data.Apart}}
+<details class="u-margin-top-1-4rem" data-apart>
+  <summary><span class="pill">apart</span> <strong>{{len .}} items from accounts with no verified social account{{if $.Data.ApartNoAccount}}, {{$.Data.ApartNoAccount}} of them wallet reports with no account{{end}}</strong></summary>
+  <div class="inner">
+    <p class="small">Task evidence a reviewer decides, bug reports and competition entries of accounts that have not linked a social account, and reports a wallet sent without an account. Nothing here is refused; it waits below the queue so it cannot push the rest out of sight. Security reports and verification requests are always in the queue.</p>
+    {{range .}}{{template "queueitem" .}}{{end}}
+  </div>
+</details>
+{{end}}
+
+{{with .Data.Watch}}
+<div class="section" data-watch>
+  <h2>What no signal catches</h2>
+  <p class="small muted">Accounts that share nothing pass every signal. These figures show the shape of what is credited without a person. Counts and account numbers only.</p>
+  <h3>Automatic credits, last 7 days: {{seq .WeekTotal}} SEQ</h3>
+  <div class="table-scroll"><table class="table">
+    <tr><th>Account</th><th>Credits</th><th>SEQ</th></tr>
+    {{range .WeekTop}}<tr><td><a href="{{base}}/admin/users/{{.UserID}}">#{{.UserID}}</a></td><td>{{.Credits}}</td><td class="amount">{{seq .Amount}}</td></tr>{{else}}<tr><td colspan="3" class="muted">None.</td></tr>{{end}}
+  </table></div>
+  <h3>Accounts credited automatically more than {{.AutoBurst}} times in their first 24 hours: {{.FastTotal}}</h3>
+  {{if .Fast}}<p class="small">{{range $i, $f := .Fast}}{{if $i}}, {{end}}<a href="{{base}}/admin/users/{{$f.UserID}}">#{{$f.UserID}}</a> ({{$f.Credits}}){{end}}{{if .FastMore}} and more{{end}}</p>{{end}}
+  <h3>Registrations per day (UTC), marked above {{.RegBurst}}</h3>
+  <div class="table-scroll"><table class="table">
+    <tr>{{range .Days}}<th class="small">{{.Day}}</th>{{end}}</tr>
+    <tr>{{range .Days}}<td{{if .Over}} class="neg"{{end}}>{{.N}}{{if .Over}} <span class="pill rejected">burst</span>{{end}}</td>{{end}}</tr>
+  </table></div>
+</div>
+{{end}}
+
+<div class="section">
+  <h2>Approved automatically</h2>
+  <p class="small muted">The latest rewards the checks credited without a reviewer. Revoking one takes the reward back with a ledger entry the tester sees, carrying your reason.</p>
+  <div class="table-scroll"><table class="table">
+    <tr><th>#</th><th>Task</th><th>Account</th><th>Check</th><th>Approved</th><th></th></tr>
+    {{range .Data.Recent}}
+    <tr>
+      <td>{{.ID}}</td><td>{{.TaskTitle}}</td><td><a href="{{base}}/admin/users/{{.UserID}}">{{.UserEmail}}</a></td>
+      <td class="small">{{.ChainNote}}</td><td>{{datetime .ReviewedAt}}</td>
+      <td><form method="post" action="{{base}}/admin/submissions/{{.ID}}/revoke" class="inline-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/admin/queue">
+        <input type="text" name="note" placeholder="reason" required minlength="8"><button class="btn danger small" type="submit">Revoke</button></form></td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6" class="muted">None yet.</td></tr>
+    {{end}}
+  </table></div>
+</div>
+{{end}}
+
+
+{{define "queueitem"}}
 <details {{if eq .Kind "task"}}open{{end}}>
   <summary><span class="pill">{{.Kind}}</span> <strong>{{.Title}}</strong> · <a href="{{base}}/admin/users/{{.UserID}}">{{if .Email}}{{.Email}}{{else}}unattributed{{end}}</a>{{if .Held}} <span class="pill rejected">held</span>{{end}}{{if .Signals.Any}} <span class="pill rejected">{{.Signals.Words}}</span>{{end}} · {{datetime .At}}</summary>
   <div class="inner">
@@ -39,24 +113,4 @@
     {{end}}{{end}}
   </div>
 </details>
-{{end}}
-
-<div class="section">
-  <h2>Approved automatically</h2>
-  <p class="small muted">The latest rewards the checks credited without a reviewer. Revoking one takes the reward back with a ledger entry the tester sees, carrying your reason.</p>
-  <div class="table-scroll"><table class="table">
-    <tr><th>#</th><th>Task</th><th>Account</th><th>Check</th><th>Approved</th><th></th></tr>
-    {{range .Data.Recent}}
-    <tr>
-      <td>{{.ID}}</td><td>{{.TaskTitle}}</td><td><a href="{{base}}/admin/users/{{.UserID}}">{{.UserEmail}}</a></td>
-      <td class="small">{{.ChainNote}}</td><td>{{datetime .ReviewedAt}}</td>
-      <td><form method="post" action="{{base}}/admin/submissions/{{.ID}}/revoke" class="inline-form">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="/admin/queue">
-        <input type="text" name="note" placeholder="reason" required minlength="8"><button class="btn danger small" type="submit">Revoke</button></form></td>
-    </tr>
-    {{else}}
-    <tr><td colspan="6" class="muted">None yet.</td></tr>
-    {{end}}
-  </table></div>
-</div>
 {{end}}

@@ -40,7 +40,7 @@ var verifPlatforms = []struct {
 	{"reddit", "Reddit", "", "https://www.reddit.com/user/%s"},
 }
 
-var handleRe = regexp.MustCompile(`^@?[A-Za-z0-9_.\-]{2,32}$`)
+var handleRe = regexp.MustCompile(`^[A-Za-z0-9_.\-]{2,32}$`)
 
 // xPostRe matches a link to a post on X: the handle and the numeric post id
 // are the two captures. x.com and twitter.com are the same site.
@@ -73,6 +73,7 @@ type Verification struct {
 	ReviewedAt int64
 	UserEmail  string
 	ClaimCode  string
+	XID        string // an X verification's X account id; empty: none read yet
 }
 
 // verifiedCount returns how many platforms the user has verified. At least
@@ -87,13 +88,40 @@ func verificationsOf(db *sql.DB, userID int64) ([]*Verification, error) {
 	return queryVerifications(db, "WHERE v.user_id = ?", userID)
 }
 
+// pendingVerifications lists the queue's verification requests, a held
+// account's left out before the limit (the desk counts them apart).
+// Accounts that already hold a verified social account take their own
+// 200-row cap ahead of unverified accounts so unverified requests cannot
+// push them out of sight.
 func pendingVerifications(db *sql.DB) ([]*Verification, error) {
-	return queryVerifications(db, "WHERE v.status = 'pending'")
+	ver, err := queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0 AND EXISTS (SELECT 1 FROM verifications v2 WHERE v2.user_id = u.id AND v2.status = 'verified')")
+	if err != nil {
+		return nil, err
+	}
+	unver, err := queryVerifications(db, "WHERE v.status = 'pending' AND u.held = 0 AND NOT EXISTS (SELECT 1 FROM verifications v2 WHERE v2.user_id = u.id AND v2.status = 'verified')")
+	if err != nil {
+		return nil, err
+	}
+	if len(ver) == 0 {
+		return unver, nil
+	}
+	seen := make(map[int64]bool, len(ver))
+	for _, v := range ver {
+		seen[v.ID] = true
+	}
+	out := make([]*Verification, len(ver), len(ver)+len(unver))
+	copy(out, ver)
+	for _, v := range unver {
+		if !seen[v.ID] {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification, error) {
 	rows, err := db.Query(`SELECT v.id, v.user_id, v.platform, v.handle, v.evidence, v.status, v.check_note, v.review_note,
-		v.created_at, v.reviewed_at, u.email, u.claim_code
+		v.created_at, v.reviewed_at, u.email, u.claim_code, v.x_id
 		FROM verifications v JOIN users u ON u.id = v.user_id `+where+` ORDER BY v.id LIMIT 200`, args...)
 	if err != nil {
 		return nil, err
@@ -103,7 +131,7 @@ func queryVerifications(db *sql.DB, where string, args ...any) ([]*Verification,
 	for rows.Next() {
 		var v Verification
 		if err := rows.Scan(&v.ID, &v.UserID, &v.Platform, &v.Handle, &v.Evidence, &v.Status, &v.CheckNote, &v.ReviewNote,
-			&v.CreatedAt, &v.ReviewedAt, &v.UserEmail, &v.ClaimCode); err != nil {
+			&v.CreatedAt, &v.ReviewedAt, &v.UserEmail, &v.ClaimCode, &v.XID); err != nil {
 			return nil, err
 		}
 		out = append(out, &v)
@@ -140,6 +168,33 @@ func reviewVerificationTx(tx *sql.Tx, verifID int64, approve bool, note string) 
 	}
 	newStatus := "rejected"
 	if approve {
+		// An X account vouches for one Emissio account, read here, in the
+		// approval's transaction (verifications_x_id is the second guard).
+		var xid string
+		if platform == "x" {
+			if err := tx.QueryRow("SELECT x_id FROM verifications WHERE id = ?", verifID).Scan(&xid); err != nil {
+				return err
+			}
+			if xid == "" {
+				// Without the X account's id the row could not be matched
+				// against the next one: Re-check reads it from the post.
+				return errXNoID
+			}
+			other, err := xIDVouches(tx, xid, verifID)
+			if err != nil {
+				return err
+			}
+			if other != 0 {
+				return errXTaken
+			}
+			n, err := xRowsWithoutID(tx)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return fmt.Errorf("%s: run backfill-x-ids or withdraw those rows before approving another X verification.", whyXRowsWithoutID(n))
+			}
+		}
 		newStatus = "verified"
 		_, err = tx.Exec("INSERT INTO ledger (user_id, amount, kind, ref_id, note, created_at) VALUES (?,?,?,?,?,?)",
 			userID, verificationBonus, "verification", verifID, "Verified "+platformName(platform)+" account", now())
@@ -390,46 +445,29 @@ func xToken(postID string) string {
 // renders embedded posts: the author must be the handle from the link (X
 // shows a post under any handle in the URL, so this is the check that
 // stops someone claiming another person's account), the text must contain
-// the account code, and the author's id gives the account age.
+// the account code, and the author's id gives the account age and is the
+// account the verification is keyed on (xid.go), whatever its name.
 func checkX(base, handle, postID, claimCode string) checkResult {
-	req, err := http.NewRequest("GET", strings.TrimRight(base, "/")+"/tweet-result?id="+postID+"&token="+xToken(postID)+"&lang=en", nil)
-	if err != nil {
-		return unavailable("check failed; manual review")
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; emissio-verifier/1.0; sequentiatestnet.com)")
-	resp, err := verifClient.Do(req)
-	if err != nil {
-		return unavailable("x unreachable; manual review")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return fail("post NOT FOUND (deleted, protected account, or wrong link)")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return unavailable("x returned HTTP %d; manual review", resp.StatusCode)
-	}
-	var post struct {
-		Type string `json:"__typename"`
-		Text string `json:"text"`
-		User struct {
-			ScreenName string `json:"screen_name"`
-			ID         string `json:"id_str"`
-		} `json:"user"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&post); err != nil {
-		return unavailable("x response unreadable; manual review")
-	}
-	if post.Type != "Tweet" || post.User.ScreenName == "" {
-		return fail("post unavailable (deleted, protected account, or wrong link)")
+	post, res, ok := fetchXPost(base, postID)
+	if !ok {
+		return res
 	}
 	if !strings.EqualFold(post.User.ScreenName, handle) {
 		return fail("post is by @%s, NOT @%s: someone else's post", post.User.ScreenName, handle)
 	}
+	// The code must be in the account's own words. A repost carries
+	// another account's post under this account's name and id, so it
+	// proves nothing about who wrote the code; a quote's quoted post is
+	// not in the text read here at all.
+	if post.isRepost() {
+		return fail("post is a repost of another account's post, NOT @%s's own", post.User.ScreenName)
+	}
 	var note string
 	age := vPass
-	id, err := strconv.ParseUint(post.User.ID, 10, 64)
-	if err != nil {
-		note, age = "account age unknown; manual review", vReview
+	xid, idOK := canonicalXID(post.User.ID)
+	id, _ := strconv.ParseUint(xid, 10, 64)
+	if !idOK {
+		note, age = "account id unreadable; manual review", vReview
 	} else if created, ok := xAccountCreated(id); !ok {
 		note = "account id predates 2016 (age OK)"
 	} else {
@@ -442,7 +480,70 @@ func checkX(base, handle, postID, claimCode string) checkResult {
 	if !strings.Contains(post.Text, claimCode) {
 		return fail("code NOT found in the post; %s", note)
 	}
-	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age}
+	return checkResult{Note: "post by @" + post.User.ScreenName + " contains the code; " + note, Verdict: age, XID: xid}
+}
+
+// canonicalXID is an X account id as it is stored and compared: decimal
+// digits only, read as an unsigned integer and written back, so "007" and
+// "7" are one account. ok is false for anything else, which no row stores.
+func canonicalXID(s string) (string, bool) {
+	if s == "" || len(s) > 64 {
+		return "", false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || n == 0 {
+		return "", false
+	}
+	return strconv.FormatUint(n, 10), true
+}
+
+// isRepost says whether the post is a plain repost of another post.
+func (p xPost) isRepost() bool {
+	return len(p.Retweeted) > 0 && string(p.Retweeted) != "null" || strings.HasPrefix(p.Text, "RT @")
+}
+
+// xPost is what X's embedded-post endpoint says of a post.
+type xPost struct {
+	Type      string          `json:"__typename"`
+	Text      string          `json:"text"`
+	Retweeted json.RawMessage `json:"retweeted_status"`
+	User      struct {
+		ScreenName string `json:"screen_name"`
+		ID         string `json:"id_str"`
+	} `json:"user"`
+}
+
+// fetchXPost reads a post from X's embedded-post endpoint. ok is false when
+// there is no post to judge; res then says why, as the check's verdict.
+func fetchXPost(base, postID string) (post xPost, res checkResult, ok bool) {
+	req, err := http.NewRequest("GET", strings.TrimRight(base, "/")+"/tweet-result?id="+postID+"&token="+xToken(postID)+"&lang=en", nil)
+	if err != nil {
+		return post, unavailable("check failed; manual review"), false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; emissio-verifier/1.0; sequentiatestnet.com)")
+	resp, err := verifClient.Do(req)
+	if err != nil {
+		return post, unavailable("x unreachable; manual review"), false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return post, fail("post NOT FOUND (deleted, protected account, or wrong link)"), false
+	}
+	if resp.StatusCode != http.StatusOK {
+		return post, unavailable("x returned HTTP %d; manual review", resp.StatusCode), false
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&post); err != nil {
+		return post, unavailable("x response unreadable; manual review"), false
+	}
+	if post.Type != "Tweet" || post.User.ScreenName == "" {
+		return post, fail("post unavailable (deleted, protected account, or wrong link)"), false
+	}
+	return post, checkResult{}, true
 }
 
 // Reddit ownership tokens. Reddit blocks unauthenticated reads and will not

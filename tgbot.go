@@ -545,7 +545,7 @@ func (a *App) tgVerify(user *User, s tgSender, consent bool) tgOutcome {
 		return o
 	}
 	id, _ := ins.LastInsertId()
-	why, err := autoApproveVerificationTx(tx, id, user.ID)
+	why, err := a.autoApproveVerificationTx(tx, id, user.ID)
 	switch {
 	case err != nil:
 		o.Kind = "error"
@@ -569,10 +569,11 @@ func (a *App) tgVerify(user *User, s tgSender, consent bool) tgOutcome {
 	return o
 }
 
-// tgCreditWork is the work a verification's credit brings (the referrals it
-// may qualify). It runs after the bot has answered, so the answer's timing
-// says nothing of the outcome.
-var tgCreditWork = func(a *App, userID int64) { a.processReferrals(userID) }
+// tgCreditWork is the work a verification's credit brings (the account's
+// submissions that waited for it, then the referrals they may qualify). It
+// runs after the bot has answered, so the answer's timing says nothing of
+// the outcome.
+var tgCreditWork = func(a *App, userID int64) { a.creditAwaiting(userID) }
 
 // tgAfterCheck runs between tgVerify's check that a Telegram account has no
 // live request and the request it files: a test widens the window there.
@@ -611,11 +612,11 @@ func tgWords(kind string, o *tgOutcome) string {
 		// the Telegram account that verified it "taken" for another code),
 		// or whether it is verified by another Telegram account or its email
 		// is unconfirmed ("blocked").
-		return fmt.Sprintf("Received. If the Emissio account with code %s can take this Telegram account, it is linked now, with %s SEQ in its ledger. If a person must look first, only the account's owner can ask for that: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day. The account page shows which.", o.Code, formatSEQ(verificationBonus), o.name())
+		return fmt.Sprintf("Received. If the Emissio account with code %s can take this Telegram account, it is linked now, with %s SEQ in its ledger. If a person must look first, only the account's owner can ask for that, from the Emissio account page, which shows which happened and whether the account can ask: under Verified accounts, Telegram, enter %s and press Request verification, within a day.", o.Code, formatSEQ(verificationBonus), o.name())
 	case "pending":
 		return "Received. A reviewer confirms this verification before it counts; the Emissio account page shows when that is done."
 	case "form":
-		return fmt.Sprintf("Received. The age of this Telegram account cannot be read from its id, so a person must look at it, and only the account's owner can ask for that: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day.", o.name())
+		return fmt.Sprintf("Received. The age of this Telegram account cannot be read from its id, so a person must look at it, and only the account's owner can ask for that, if the account can ask: sign in to Emissio and, under Verified accounts, Telegram, enter %s and press Request verification, within a day. The account page says whether it can.", o.name())
 	case "young":
 		return fmt.Sprintf("Received, but this Telegram account looks under %d years old (made about %s), and Emissio links only accounts at least %d years old. Nothing was linked.", verifMinAgeYears, o.Created.Format("January 2006"), verifMinAgeYears)
 	case "waiting":
@@ -654,6 +655,12 @@ func (a *App) verifyTelegramForm(w http.ResponseWriter, r *http.Request, user *U
 	}
 	a.seen(user.ID, clientIP(r), a.device(w, r))
 	o := a.tgVerify(user, s, true)
+	// The owner is waiting on this page: the submissions the verification
+	// releases are credited before it answers, so the page it lands on
+	// shows them.
+	if o.credited {
+		tgCreditWork(a, user.ID)
+	}
 	switch o.Kind {
 	case "verified":
 		a.redirect(w, r, "/account", fmt.Sprintf("Verified: your Telegram account is linked, and %s SEQ is in your ledger.", formatSEQ(verificationBonus)), "")
@@ -667,9 +674,6 @@ func (a *App) verifyTelegramForm(w http.ResponseWriter, r *http.Request, user *U
 		a.redirect(w, r, "/account", "", fmt.Sprintf("Not verified: that Telegram account looks under %d years old (made about %s).", verifMinAgeYears, o.Created.Format("January 2006")))
 	default:
 		a.redirect(w, r, "/account", "", "Emissio could not take this just now. Try again in a few minutes.")
-	}
-	if o.credited {
-		tgCreditWork(a, user.ID)
 	}
 }
 
