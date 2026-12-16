@@ -145,7 +145,7 @@ func backfillXIDs(db *sql.DB, base string, w io.Writer) (stored, listed int, err
 			continue
 		}
 		if _, err := db.Exec("UPDATE verifications SET x_id = ? WHERE id = ? AND x_id = ''", xid, r.id); err != nil {
-			if strings.Contains(err.Error(), "UNIQUE") {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed: verifications.x_id") {
 				fmt.Fprintf(w, "verification %d: X account %s already vouches for another verification (%v): a reviewer must look\n", r.id, xid, err)
 				listed++
 				continue

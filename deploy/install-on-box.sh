@@ -47,7 +47,8 @@ if ! bash deploy/backfill-x-ids-before-install.sh emissio /var/lib/emissio/emiss
 fi
 
 echo "== install =="
-install -m 755 emissio /opt/emissio/emissio.new && mv -f /opt/emissio/emissio.new /opt/emissio/emissio
+install -m 755 emissio /opt/emissio/emissio.new
+mv -f /opt/emissio/emissio.new /opt/emissio/emissio
 chown -R emissio:emissio /var/lib/emissio
 find /var/lib/emissio -maxdepth 1 -type f -exec chmod 600 {} +
 install -d -m 755 /etc/emissio
