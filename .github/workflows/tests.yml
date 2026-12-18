@@ -1,9 +1,10 @@
 # `go vet` and `go test ./...` on every pull request and on main, on Go 1.25.0, the Go the
 # testnet server builds Emissio with.
 #
-# Not run here, by design (CLAUDE.md, "Build and test"):
-# - SKIPPED (needs a regtest node or an Arca operator): regtest_tasks_test.go and
-#   regtest_payout_test.go skip themselves without their EMISSIO_REGTEST_* variables.
+# Not run here, by design (README.md, "Build, run, test"):
+# - SKIPPED (needs a regtest node or an Arca operator): regtest_tasks_test.go,
+#   regtest_feelist_test.go, regtest_ownbitcoin_test.go and regtest_payout_test.go
+#   skip themselves without their EMISSIO_REGTEST_* variables.
 name: tests
 on:
   pull_request:
