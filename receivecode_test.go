@@ -65,3 +65,33 @@ func TestExpandRequest(t *testing.T) {
 		t.Fatalf("library spelling kept: %q %v", s, err)
 	}
 }
+
+// Short receive request produced by sequentia-web-wallet pay-code.js
+// compactRequest with every flag set (vtxo-2, landing, asset, value, channels,
+// and reads with all known formats plus an extra format name).
+const testShortAllFlags = "sqr1qylmdax9jg7w32mvzyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygjyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3nxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvfuw66f6gqyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zz552488d9u6nqe2nhvmkdvkavpsgdz4chmhfq3zzyhfv0f5ztnhsqqqqqqp6me52sz424242424242424242424242424242424242424242424242424venxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenqq0cppan82ar4wfjj6en0wfkkzapd8y9cylhp"
+const testExpandedAllFlags = `{"kind":"request","genesis_hash":"3ce8ab6c8f9836c0cebca304f3cbed3e824e6c53f4cacd2822f6f8441eed1a3e","operator":"b6f4c5924ad81947658cf85bb93d9267efc54c7fcb2e4577e8c954c68fa087bb","owner":"1111111111111111111111111111111111111111111111111111111111111111","owner_nonce":"2222222222222222222222222222222222222222222222222222222222222222","mailbox":"3333333333333333333333333333333333333333333333333333333333333333","exit_delay_units":5063,"until":1800000000,"landing":"4444444444444444444444444444444444444444","asset":"2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de","value":"123456789","template":"vtxo-2","channels":{"5555555555555555555555555555555555555555555555555555555555555555":"6666666666666666666666666666666666666666666666666666666666666666"},"reads":["leaf-2","leaf-3","accumulator-1","accumulator-4","coin-2","landing-2","future-format-9"]}`
+
+func TestExpandRequestWithReads(t *testing.T) {
+	got, err := expandRequest(testShortAllFlags, testOperator, testGenesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := hex.DecodeString(strings.TrimPrefix(got, "arca:"))
+	if err != nil || !strings.HasPrefix(got, "arca:") {
+		t.Fatalf("not the library's spelling: %q", got)
+	}
+	var have, want map[string]any
+	if err := json.Unmarshal(b, &have); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(testExpandedAllFlags), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(have, want) {
+		t.Fatalf("expanded\n%v\nwant\n%v", have, want)
+	}
+	if d, err := decodeRequest(got); err != nil || d.Owner != strings.Repeat("11", 32) {
+		t.Fatalf("decodeRequest: %v %+v", err, d)
+	}
+}

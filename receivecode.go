@@ -18,9 +18,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// The record formats a short request's `reads` flag names by bit, in the
+// library's order (arca covenant/src/batch.rs RECORD_FORMATS and
+// sequentia-web-wallet pay-code.js RECORD_FORMATS). Never reorder or remove a
+// name: codes written with this table are decoded with it.
+var shortRecordFormats = []string{"leaf-2", "leaf-3", "accumulator-1", "accumulator-4", "coin-2", "landing-2"}
+
+var shortRecordFormatRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 type receiveCode struct {
 	Address, Ark, Sequentia, Lightning string
@@ -128,8 +137,14 @@ func expandRequest(text, operator, genesis string) (string, error) {
 	if err != nil || hrp != "sqr" {
 		return "", errors.New("not a receive request")
 	}
-	if len(b) < 112 || b[0] != 1 || b[1]&^31 != 0 {
-		return "", errors.New("not a receive request this site reads")
+	if len(b) < 112 {
+		return "", errors.New("the receive request is cut short")
+	}
+	if b[0] != 1 {
+		return "", errors.New("not a receive request version this site reads")
+	}
+	if b[1]&^63 != 0 {
+		return "", errors.New("not a receive request this site reads: unknown option flag")
 	}
 	if len(operator) != 64 || len(genesis) != 64 {
 		return "", errors.New("Emissio's own operator is not known yet")
@@ -200,6 +215,49 @@ func expandRequest(text, operator, genesis string) (string, error) {
 			ch[h(c, 32)] = h(c+32, 32)
 		}
 		r["channels"] = ch
+	}
+	if flags&32 != 0 {
+		at, ok := need(2)
+		if !ok {
+			return "", short
+		}
+		mask := int(b[at])<<8 | int(b[at+1])
+		if mask>>len(shortRecordFormats) != 0 {
+			return "", errors.New("not a receive request this site reads: unknown record format")
+		}
+		reads := make([]string, 0, len(shortRecordFormats))
+		seen := make(map[string]bool, len(shortRecordFormats))
+		for k, name := range shortRecordFormats {
+			if mask&(1<<k) != 0 {
+				reads = append(reads, name)
+				seen[name] = true
+			}
+		}
+		at, ok = need(1)
+		if !ok {
+			return "", short
+		}
+		nExtra := int(b[at])
+		if len(reads)+nExtra > 32 {
+			return "", errors.New("not a receive request this site reads: too many record formats")
+		}
+		for k := 0; k < nExtra; k++ {
+			lat, ok := need(1)
+			if !ok || b[lat] == 0 {
+				return "", short
+			}
+			fat, ok := need(int(b[lat]))
+			if !ok {
+				return "", short
+			}
+			name := string(b[fat : fat+int(b[lat])])
+			if !shortRecordFormatRe.MatchString(name) || seen[name] {
+				return "", errors.New("not a receive request this site reads: invalid record format")
+			}
+			reads = append(reads, name)
+			seen[name] = true
+		}
+		r["reads"] = reads
 	}
 	if i != len(b) {
 		return "", errors.New("the receive request has bytes left over")
