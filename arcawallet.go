@@ -1214,8 +1214,10 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		return
 	}
 	if err := a.arca(3*time.Minute, &out, "lightning", "pay", inv); err != nil {
-		a.reconcileBegunInvoice(slot.id)
-		log.Printf("arca: invoice for user %d (payment %d; attempted read-only reconciliation, unresolved rows stay begun): %v", user.ID, slot.id, err)
+		if a.arcaWorker != nil {
+			a.reconcileBegunInvoice(slot.id)
+		}
+		log.Printf("arca: invoice for user %d (payment %d; unresolved rows stay begun): %v", user.ID, slot.id, err)
 		if strings.Contains(err.Error(), "is paying this invoice already") {
 			a.redirect(w, r, back, "", "Emissio is already paying that invoice, or has paid it: asking again pays nothing more. Keep your web wallet open, its tab in front or behind, and the payment completes there. To be paid again, make a new receive code.")
 			return

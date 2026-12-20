@@ -122,3 +122,64 @@ func TestPeerMaximumHeightsAndRestartWording(t *testing.T) {
 		t.Fatal(why)
 	}
 }
+
+func TestBegunInvoiceReconciliationRejectsReplayedReference(t *testing.T) {
+	for _, secondAccount := range []bool{false, true} {
+		t.Run(fmt.Sprintf("second_account=%t", secondAccount), func(t *testing.T) {
+			app, _, _ := newTestServer(t)
+			uid, err := createUser(app.db, "original@example.com", "x", "abc", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := strings.Repeat("a", 64)
+			original, err := app.db.Exec(`INSERT INTO arca_sends(user_id,purpose,target,asset,atoms,state,ref,created_at) VALUES (?,'invoice','invoice','asset',42,'paid',?,?)`, uid, hash, now()-600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			originalID, err := original.LastInsertId()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if secondAccount {
+				uid, err = createUser(app.db, "replay@example.com", "x", "def", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			replay, err := app.db.Exec(`INSERT INTO arca_sends(user_id,purpose,target,asset,atoms,state,created_at) VALUES (?,'invoice','invoice','asset',42,'begun',?)`, uid, now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := replay.LastInsertId()
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.cfg.ArcaBin, err = os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.cfg.ArcaDatadir = t.TempDir()
+			response := `{"` + hash + `":{"invoice":"invoice","asset":"asset","amount":"42","state":"paid"}}`
+			if err := os.WriteFile(filepath.Join(app.cfg.ArcaDatadir, "payments.json"), []byte(response), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				app.reconcileBegunInvoice(id)
+				var state, ref string
+				if err := app.db.QueryRow(`SELECT state,ref FROM arca_sends WHERE id=?`, id).Scan(&state, &ref); err != nil {
+					t.Fatal(err)
+				}
+				if state != "begun" || ref != "" {
+					t.Fatalf("replayed invoice: state=%q ref=%q", state, ref)
+				}
+			}
+			var state, ref string
+			if err := app.db.QueryRow(`SELECT state,ref FROM arca_sends WHERE id=?`, originalID).Scan(&state, &ref); err != nil {
+				t.Fatal(err)
+			}
+			if state != "paid" || ref != hash {
+				t.Fatalf("original payment changed: state=%q ref=%q", state, ref)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"errors"
+	"log"
 	"strconv"
 	"time"
 )
@@ -65,8 +66,12 @@ func (a *App) reconcileBegunInvoice(id int64) {
 		return
 	}
 	// Preserve the original payment time for accounting and never recreate a
-	// row that a reviewer has already reconciled.
-	a.db.Exec(`UPDATE arca_sends SET state='paid',ref=? WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=?`, ref, id, invoice, asset, atoms)
+	// row that a reviewer has already reconciled. Claim the reference atomically
+	// so replaying a paid invoice cannot credit another account or task.
+	_, err := a.db.Exec(`UPDATE arca_sends SET state='paid',ref=? WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=? AND NOT EXISTS (SELECT 1 FROM arca_sends WHERE ref=? AND id!=?)`, ref, id, invoice, asset, atoms, ref, id)
+	if err != nil {
+		log.Printf("arca: reconcile invoice payment %d: %v", id, err)
+	}
 }
 
 // Only the serial wallet worker calls this between jobs, never during a
