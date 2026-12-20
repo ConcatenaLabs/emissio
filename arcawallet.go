@@ -307,6 +307,9 @@ func (a *App) followArca() time.Duration {
 	a.reconcileCoins(first)
 	a.followArk()
 	a.followInvoices()
+	if a.arcaContext != nil {
+		a.reconcileBegunInvoices()
+	}
 	if s.Schedule.NextSyncAt != nil {
 		if d := time.Duration(*s.Schedule.NextSyncAt-s.Schedule.Now) * time.Second; d > wait {
 			wait = d
@@ -1205,13 +1208,16 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 			PaymentHash string `json:"payment_hash"`
 		} `json:"paying"`
 	}
-	if err := a.beginPayment(slot); err != nil {
+	if err := a.beginInvoicePayment(slot, inv, asset, amt); err != nil {
 		log.Printf("arca: payment %d not begun: %v", slot.id, err)
 		a.redirect(w, r, back, "", "Emissio could not pay just now. Try again later.")
 		return
 	}
 	if err := a.arca(3*time.Minute, &out, "lightning", "pay", inv); err != nil {
-		log.Printf("arca: invoice for user %d (payment %d, which stays begun, to reconcile by hand): %v", user.ID, slot.id, err)
+		if a.arcaWorker != nil {
+			a.reconcileBegunInvoice(slot.id)
+		}
+		log.Printf("arca: invoice for user %d (payment %d; unresolved rows stay begun): %v", user.ID, slot.id, err)
 		if strings.Contains(err.Error(), "is paying this invoice already") {
 			a.redirect(w, r, back, "", "Emissio is already paying that invoice, or has paid it: asking again pays nothing more. Keep your web wallet open, its tab in front or behind, and the payment completes there. To be paid again, make a new receive code.")
 			return

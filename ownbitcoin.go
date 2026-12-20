@@ -7,7 +7,8 @@ package main
 //   - the box's Bitcoin node has a peer announcing the account code in its
 //     user agent (a -uacomment), and only that one code; the node counts it
 //     as synced (its headers and blocks within a few of the box node's
-//     height when the connection began), it has been connected for ten
+//     height when the connection was first listed, using the highest
+//     peer heights observed on that connection), it has been connected for ten
 //     minutes, and the same connection is in two successive peer lists. The
 //     lists are written every minute by a timer on the box to a file Emissio
 //     reads (EMISSIO_BTC_PEERS), each carrying the one before it on;
@@ -217,13 +218,13 @@ func btcPeerVerdict(p btcPeer, code string, now time.Time) (string, int) {
 		return fmt.Sprintf("your Bitcoin node announces several account codes (%s): announce only yours, with one -uacomment=emissio-%s", p.Subver, code), 0
 	}
 	if p.BestHeaders < p.FirstHeight-btcSyncSlack || p.BestBlocks < p.FirstHeight-btcSyncSlack {
-		return fmt.Sprintf("your Bitcoin node is seen (%s), but the public Bitcoin node does not count it as synced: on this connection it knows its headers to %d and its blocks to %d, and its own height was %d when the connection was first listed. Let your node finish syncing; once it has, restart it so that it connects afresh: it can pass %d minutes later", p.Subver, p.BestHeaders, p.BestBlocks, p.FirstHeight, int(btcMinConn.Minutes())), 1
+		return fmt.Sprintf("your Bitcoin node is seen (%s), but the public Bitcoin node does not count it as synced: on this connection its highest observed headers are %d and blocks are %d, and its own height was %d when the connection was first listed. Let your node finish syncing. If the public node does not learn its updated heights, reconnect after syncing and wait %d minutes", p.Subver, p.BestHeaders, p.BestBlocks, p.FirstHeight, int(btcMinConn.Minutes())), 1
 	}
 	if up := now.Sub(time.Unix(p.Conntime, 0)); up < btcMinConn {
 		return fmt.Sprintf("your Bitcoin node is seen (%s), connected %s ago: the check wants one connection of %d minutes. Keep it running: it can pass in %s", p.Subver, up.Round(time.Second), int(btcMinConn.Minutes()), minutesUntil(btcMinConn-up)), 2
 	}
 	if p.Listed < 2 {
-		return fmt.Sprintf("your Bitcoin node is seen (%s) in the latest peer list but not on the same connection in the one before: keep it connected: it can pass in two minutes", p.Subver), 3
+		return fmt.Sprintf("your Bitcoin node is seen (%s), but the server peer list history for this connection has recently started or restarted and contains only one observation. Submit again in two minutes, after the next collection", p.Subver), 3
 	}
 	return "", 4
 }
