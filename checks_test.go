@@ -218,9 +218,9 @@ func TestChecks(t *testing.T) {
 		{"stake", "smallstk", "", vFail, "under 40,000"},
 		{"delegate-stake", "deleg", "", vFail, "no staking output on file"},
 		{"unbond-stake", "unbond", "", vFail, "no staking output on file"},
-		{"faucet-consolidate", "consol", "", vPass, "from 2 faucet payments (OK)"},
-		{"faucet-consolidate", "consol1", "", vFail, "from 1 faucet payment(s)"},
-		{"faucet-consolidate", "consol1", "", vFail, "claim again to a new address"},
+		{"faucet-consolidate", "consol", "", vPass, "spends 2 distinct coins (OK)"},
+		{"faucet-consolidate", "consol1", "", vPass, "spends 2 distinct coins (OK)"},
+		{"faucet-consolidate", "first", "", vFail, "select at least two unspent coins"},
 		{"bridge-in", "bridged", "deposit 0x" + strings.Repeat("ab", 32), vPass, "spends the bridge's delivery for a ethereum deposit (OK)"},
 		{"bridge-in", "bridged", "deposit So1anaDepositAddress1111111111111111111", vFail, "does not spend the bridge's delivery for that solana deposit"},
 		{"bridge-in", "solbridged", "So1anaDepositAddress1111111111111111111", vPass, "solana deposit (OK)"},
@@ -394,7 +394,7 @@ func TestSubmitVerdicts(t *testing.T) {
 	postBug(t, client, srv.URL, csrf, map[string]string{"surface": "faucet", "title": "Claim page hangs", "steps": "claim twice", "actual": "spinner"}, nil)
 	acct := get(t, client, srv.URL+"/account")
 	for _, want := range []string{"1 of 30 tasks done", "<strong>Sequentia Core</strong>", "1 of 7 tasks done", "1 waiting",
-		"What you earned from", "Open tasks", "Combine two faucet payments", "Claim page hangs", "progress"} {
+		"What you earned from", "Open tasks", "Combine two coins", "Claim page hangs", "progress"} {
 		if !strings.Contains(acct, want) {
 			t.Errorf("dashboard lacks %q", want)
 		}
@@ -455,5 +455,43 @@ func TestSeedBackfill(t *testing.T) {
 	}
 	if tk, _ := taskBySlug(app.db, "first-transaction"); tk.CheckKind != "none" {
 		t.Fatal("an admin's choice of check was overwritten")
+	}
+}
+
+func TestConsolidationCopyMigration(t *testing.T) {
+	app, _, _ := newTestServer(t)
+	_, err := app.db.Exec("UPDATE tasks SET title = ?, body = ? WHERE slug = 'faucet-consolidate'", "Combine two faucet payments in one transaction", oldConsolidationBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedDB(app.db)
+	task, _ := taskBySlug(app.db, "faucet-consolidate")
+	if task.Title != "Combine two coins in one transaction" || !strings.Contains(task.Body, "One tSEQ faucet claim is enough") {
+		t.Fatalf("copy not migrated: %+v", task)
+	}
+	app.db.Exec("UPDATE tasks SET body = 'custom instructions' WHERE slug = 'faucet-consolidate'")
+	seedDB(app.db)
+	task, _ = taskBySlug(app.db, "faucet-consolidate")
+	if task.Body != "custom instructions" {
+		t.Fatal("custom instructions overwritten")
+	}
+}
+
+func TestConsolidationDistinctOutpoints(t *testing.T) {
+	a := &App{}
+	for _, tc := range []struct {
+		name   string
+		inputs []chainVin
+		want   verdict
+	}{
+		{"split outputs", []chainVin{{Txid: "split", Vout: 0}, {Txid: "split", Vout: 1}}, vPass},
+		{"duplicate input", []chainVin{{Txid: "split", Vout: 0}, {Txid: "split", Vout: 0}}, vFail},
+		{"no inputs", nil, vFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := a.faucetCheck(&chainTx{Vin: tc.inputs}, "proof"); got.Verdict != tc.want {
+				t.Fatalf("%+v", got)
+			}
+		})
 	}
 }

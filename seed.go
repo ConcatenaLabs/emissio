@@ -220,19 +220,16 @@ The check is automatic: a confirmed transaction with your proof decimals is cred
 The hash in your notes is compared with the anchor recorded for that block. If the explorer makes this hard to find, file a bug report: that is exactly the feedback the testnet is for.`,
 	},
 	{
-		slug: "faucet-consolidate", title: "Combine two faucet payments in one transaction", category: "Sequentia Core", surface: "faucet", check: "faucet-consolidate",
+		slug: "faucet-consolidate", title: "Combine two coins in one transaction", category: "Sequentia Core", surface: "faucet", check: "faucet-consolidate",
 		reward: 15, cap: 2000, needsTxid: true, sort: 240, needs: []string{"first-transaction"},
-		body: `Claim tSEQ from the faucet twice, then spend both coins together.
+		body: `Spend two coins together in one transaction. One tSEQ faucet claim is enough.
 
-The faucet pays tSEQ from a covenant that allows one payment at a time and a fresh claim only after a wait of about nine minutes, shared by everyone who claims, so the second claim takes patience. If the faucet refuses a claim, it says why and when to try again: note anything about that message that is unclear.
+- If you need coins, claim tSEQ at sequentiatestnet.com/faucet/ once. The faucet limits claims to once per wallet and once per day per IP.
+- Send part of that coin to yourself as two separate outputs. Leave enough in them for an output of 1.{PROOF} tSEQ plus fees, and wait for confirmation. Existing change or coins received from a trade or another asset payout also count; they need not be untouched faucet payments.
+- In Sequentia Core, use coin control to select two distinct unspent coins and spend them together in one transaction. From a node, name both outpoints as inputs of walletcreatefundedpsbt. Make a transparent output exactly 1.{PROOF} tSEQ, paying fees on top; return the rest to yourself as change.
+- Once the transaction spending both coins has confirmed, submit its txid, not the earlier transaction that split your coin.
 
-Both coins must be the faucet's own payments, untouched. A coin you have already spent, for this task or any other, comes back as change, and change does not count. Doing this task first is the easy way.
-
-- Claim tSEQ at sequentiatestnet.com/faucet/ to an address of yours, and again later to another address of yours.
-- Send both coins in one transaction: in Sequentia Core, use coin control to select exactly those two; from a node, name them as the inputs of walletcreatefundedpsbt. Make one output exactly 1.{PROOF} tSEQ, and the rest can return to you as change. A wrong first try spends the coins too, so check the inputs before you send.
-- Once it has confirmed, submit the txid.
-
-The check is automatic: the transaction must carry your proof decimals and spend coins from two faucet payments.`,
+The automatic check requires at least two distinct input outpoints and a transparent output ending in your proof decimals (in any asset). It does not require separate faucet payouts or check where the coins came from.`,
 	},
 	{
 		slug: "issue-asset", title: "Issue your own asset", category: "Assets", surface: "core", check: "issue-asset",
@@ -548,6 +545,15 @@ func seedDB(db *sql.DB) {
 		}
 		log.Printf("seeded %d tasks", len(seedTasks))
 	}
+	// Replace only the obsolete default copy; preserve edited task text.
+	for _, t := range seedTasks {
+		if t.slug == "faucet-consolidate" {
+			if _, err := db.Exec("UPDATE tasks SET title = ?, body = ? WHERE slug = ? AND title = ? AND body = ?",
+				t.title, t.body, t.slug, "Combine two faucet payments in one transaction", oldConsolidationBody); err != nil {
+				log.Fatalf("update consolidation task: %v", err)
+			}
+		}
+	}
 	// A database from before tasks named their surface and check gets them
 	// for the seeded tasks it holds; copy, rewards and caps stay as they are.
 	for _, t := range seedTasks {
@@ -569,3 +575,16 @@ func seedDB(db *sql.DB) {
 		log.Printf("seeded %d competitions", len(seedComps))
 	}
 }
+
+// Previous default copy, used only to migrate unedited tasks.
+const oldConsolidationBody = `Claim tSEQ from the faucet twice, then spend both coins together.
+
+The faucet pays tSEQ from a covenant that allows one payment at a time and a fresh claim only after a wait of about nine minutes, shared by everyone who claims, so the second claim takes patience. If the faucet refuses a claim, it says why and when to try again: note anything about that message that is unclear.
+
+Both coins must be the faucet's own payments, untouched. A coin you have already spent, for this task or any other, comes back as change, and change does not count. Doing this task first is the easy way.
+
+- Claim tSEQ at sequentiatestnet.com/faucet/ to an address of yours, and again later to another address of yours.
+- Send both coins in one transaction: in Sequentia Core, use coin control to select exactly those two; from a node, name them as the inputs of walletcreatefundedpsbt. Make one output exactly 1.{PROOF} tSEQ, and the rest can return to you as change. A wrong first try spends the coins too, so check the inputs before you send.
+- Once it has confirmed, submit the txid.
+
+The check is automatic: the transaction must carry your proof decimals and spend coins from two faucet payments.`

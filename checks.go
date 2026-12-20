@@ -90,7 +90,7 @@ var checkKinds = []struct{ Key, Desc string }{
 	{"none", "No automatic check: every submission goes to a reviewer"},
 	{"first-transaction", "A confirmed transaction with the proof decimals"},
 	{"anchor-lookup", "Proof decimals, and the Bitcoin anchor hash in the notes matches the block's"},
-	{"faucet-consolidate", "Proof decimals, spending coins from two faucet payments"},
+	{"faucet-consolidate", "Proof decimals, spending at least two distinct coins"},
 	{"issue-asset", "Proof decimals on a new issuance"},
 	{"reissue-asset", "Proof decimals on a reissuance of an asset this account issued"},
 	{"burn-asset", "A burn of an asset this account issued, of an amount with the proof decimals"},
@@ -735,41 +735,17 @@ func (a *App) unbondCheck(user *User, tx *chainTx) checkResult {
 
 // ---- the faucet ----
 
-// fromFaucet says whether a transaction was paid by the faucet: one of its
-// inputs is one of the faucet's own addresses.
-func (a *App) fromFaucet(txid string) bool {
-	tx, _ := a.fetchTx(txid)
-	if tx == nil {
-		return false
-	}
-	for _, in := range tx.Vin {
-		if in.Prevout != nil && a.faucetAddr[in.Prevout.Address] {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) faucetCheck(tx *chainTx, found string) checkResult {
-	if len(a.faucetAddr) == 0 {
-		return review("%s; no faucet address configured, manual review", found)
-	}
-	payments := map[string]bool{}
-	for i, in := range tx.Vin {
-		if i >= 12 {
-			break
-		}
-		if !payments[in.Txid] && a.fromFaucet(in.Txid) {
-			payments[in.Txid] = true
+	coins := map[string]bool{}
+	for _, in := range tx.Vin {
+		if in.Txid != "" && in.Vout >= 0 {
+			coins[fmt.Sprintf("%s:%d", in.Txid, in.Vout)] = true
 		}
 	}
-	if len(payments) >= 2 {
-		return pass("%s; spends coins from %d faucet payments (OK)", found, len(payments))
+	if len(coins) >= 2 {
+		return pass("%s; spends %d distinct coins (OK)", found, len(coins))
 	}
-	return fail("%s; spends coins from %d faucet payment(s): it must combine coins from two. "+
-		"A coin counts only while it is the faucet's own payment, untouched: once a wallet has spent it, "+
-		"what comes back is change and no longer counts. If one of yours is already spent, claim again "+
-		"to a new address and spend the two untouched faucet coins together, with coin control", found, len(payments))
+	return fail("%s; spends %d distinct coin(s): select at least two unspent coins with coin control and spend them together", found, len(coins))
 }
 
 // proofMissHint explains the commonest reasons a transaction lacks the
