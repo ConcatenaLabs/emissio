@@ -398,21 +398,36 @@ func (a *App) handleAdminQueue(w http.ResponseWriter, r *http.Request) {
 	erows, err := a.db.Query(`SELECT e.id, e.user_id, u.email, c.title, c.slug, e.url, e.check_note, e.updated_at FROM entries e
 		JOIN competitions c ON c.id = e.comp_id JOIN users u ON u.id = e.user_id
 		WHERE e.place = 0 AND c.status != 'awarded' AND c.closes_at <= ? ORDER BY e.id`, now())
-	if err == nil {
-		// Read whole before any is added: add reads the database, which
-		// has one connection, held by these rows until they are closed.
-		var entries []queueItem
-		for erows.Next() {
-			var it queueItem
-			var title, slug, link string
-			erows.Scan(&it.ID, &it.UserID, &it.Email, &title, &slug, &link, &it.Detail, &it.At)
-			it.Kind, it.Title, it.Link, it.Held = "entry", title+": "+link, "/admin/competitions/"+slug, held[it.UserID]
-			entries = append(entries, it)
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	// Read whole before any is added: add reads the database, which
+	// has one connection, held by these rows until they are closed.
+	var entries []queueItem
+	for erows.Next() {
+		var it queueItem
+		var title, slug, link string
+		if err := erows.Scan(&it.ID, &it.UserID, &it.Email, &title, &slug, &link, &it.Detail, &it.At); err != nil {
+			erows.Close()
+			a.serverError(w, err)
+			return
 		}
-		erows.Close()
-		for _, it := range entries {
-			add(it)
-		}
+		it.Kind, it.Title, it.Link, it.Held = "entry", title+": "+link, "/admin/competitions/"+slug, held[it.UserID]
+		entries = append(entries, it)
+	}
+	err = erows.Err()
+	closeErr := erows.Close()
+	if err != nil {
+		a.serverError(w, err)
+		return
+	}
+	if closeErr != nil {
+		a.serverError(w, closeErr)
+		return
+	}
+	for _, it := range entries {
+		add(it)
 	}
 	rec, err := querySubmissions(a.db, "WHERE s.auto = 1 AND s.status = 'approved' ORDER BY s.reviewed_at DESC LIMIT 50")
 	if err != nil {
