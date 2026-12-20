@@ -50,8 +50,9 @@ if args[0] == "lightning" and args[1] == "pay": out({"side": "bitcoin", "invoice
 if args[0] == "lightning" and args[1] == "payments": out(load("payments.json", {}))
 if args[0] == "bitcoin":
     rest = [a for a in args[1:] if a != "--quiet"]
+    with open(path("bitcoin-calls.log"), "a") as f: f.write(" ".join(rest) + "\n")
     if rest == ["balance"]: out(load("btc-balance.json", {"spendable_sat": 1000000}))
     if rest == ["address"]: print("tark1qaccountaddress%d" % (load("ark.json", 0))); sys.exit(0)
-    if rest[0] == "history": out([])
+    if rest[0] == "history": out(load("btc-history.json", []))
     if rest[:2] == ["address", "lookup"]: out(load("ark-" + rest[-1] + ".json", []))
 print(json.dumps({"error": {"kind": "refused", "message": "refused: unknown command " + " ".join(args)}})); sys.exit(1)
