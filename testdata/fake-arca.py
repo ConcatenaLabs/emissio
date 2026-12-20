@@ -17,8 +17,8 @@ def load(name, default):
 with open(path("calls.log"), "a") as f: f.write(args[0] + "\n")
 if args[0] == "record" and os.path.exists(path("fail-record-" + args[1])):
     print(json.dumps({"error": {"kind": "refused", "message": "refused: no record of " + args[1] + " now"}})); sys.exit(1)
-if args[0] == "send" and os.path.exists(path("slow-send")):
-    import time; time.sleep(float(open(path("slow-send")).read() or "1"))
+if os.path.exists(path("slow-" + args[0])):
+    import time; time.sleep(float(open(path("slow-" + args[0])).read() or "1"))
 if os.path.exists(path("fail-" + args[0])):
     print(json.dumps({"error": {"kind": "refused", "message": "refused: " + args[0] + " is down"}})); sys.exit(1)
 if args[0] == "receive":
@@ -27,8 +27,8 @@ if args[0] == "receive":
     if "--asset" in args: det["asset"] = args[args.index("--asset") + 1]; det["value"] = args[args.index("--amount") + 1]
     out({"request": "arca:" + binascii.hexlify(json.dumps(det).encode()).decode(), "details": det})
 if args[0] == "address": out({"address": "tb1qemissioemissioemissioemissioemissio0"})
-if args[0] == "info": out({"operator": "aa" * 32})
-if args[0] == "balance": out({"arca": {"ab" * 32: {"live": "500000000"}}})
+if args[0] == "info": out({"operator": "aa" * 32, "genesis_hash": "bb" * 32})
+if args[0] == "balance": out(load("balance.json", {"arca": {"ab" * 32: {"live": "500000000"}}}))
 if args[0] == "send":
     sends = load("sends.json", []); sends.append({"request": args[1], "amount": args[args.index("--amount") + 1], "asset": args[args.index("--asset") + 1]})
     json.dump(sends, open(path("sends.json"), "w"))
@@ -50,6 +50,7 @@ if args[0] == "lightning" and args[1] == "pay": out({"side": "bitcoin", "invoice
 if args[0] == "lightning" and args[1] == "payments": out(load("payments.json", {}))
 if args[0] == "bitcoin":
     rest = [a for a in args[1:] if a != "--quiet"]
+    if rest == ["balance"]: out(load("btc-balance.json", {"spendable_sat": 1000000}))
     if rest == ["address"]: print("tark1qaccountaddress%d" % (load("ark.json", 0))); sys.exit(0)
     if rest[0] == "history": out([])
     if rest[:2] == ["address", "lookup"]: out(load("ark-" + rest[-1] + ".json", []))

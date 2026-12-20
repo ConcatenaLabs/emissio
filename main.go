@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -213,6 +214,9 @@ type App struct {
 	faucetAddr      map[string]bool
 	tgNameOnce      sync.Once // the bot's username, read once (telegram.go)
 	tgName          string
+	arcaWorker      *arcaWorker
+	arcaContext     context.Context
+	arcaYield       func()
 	arcaMu          sync.Mutex // one arca call at a time
 	tgMu            sync.Mutex // one read of the bot's messages at a time (tgbot.go)
 	capsMu          sync.Mutex // guards caps
@@ -424,9 +428,11 @@ func main() {
 	app.startPeerPoller()
 	app.startWaitPoller()
 	app.startPayoutFollower()
-	app.startArcaFollower()
-	app.startTelegramBot()
 	clearReservations(db)
+	if _, err := app.startArcaWorker(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+	app.startTelegramBot()
 	log.Printf("emissio listening on %s (base path %q, db %s)", cfg.Listen, cfg.BasePath, cfg.DBPath)
 	srv := &http.Server{
 		Addr:              cfg.Listen,

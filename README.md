@@ -483,3 +483,17 @@ Contributions: PRs against `main`.
 ## License
 
 MIT, see `LICENSE`.
+
+Wallet requests are persisted in `arca_jobs` and answered immediately with a
+pending message. A single wallet worker owns command execution, running queued
+requests between follower steps. The active queue is limited to 128 jobs, with
+one pending request per account and task. Task pages show persisted outcomes
+and cached wallet metadata; unknown or stale snapshots never authorize a spend.
+The worker checks live funds immediately before each payment.
+
+On startup, queued reservations are preserved and orphaned reservations are
+removed before wallet execution starts. Payments marked `begun` are retained
+for reconciliation and never automatically retried, including when shutdown
+interrupts a send. A failed request that never began payment may be submitted
+again. The existing wallet checks and invoice follower read completed payments
+from `arca_sends` as before.
