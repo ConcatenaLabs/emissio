@@ -62,6 +62,38 @@ nav.site a.cta:hover { background: #fff; color: #0f1216; }
 main { padding: 2.6rem 0 4rem; }
 
 /* flash */
+.announce-bar {
+  background: rgba(245, 179, 1, 0.09);
+  border-bottom: 1px solid rgba(245, 179, 1, 0.4);
+  font-size: .9rem;
+  line-height: 1.45;
+}
+.announce-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem .8rem;
+  padding-top: .55rem;
+  padding-bottom: .55rem;
+}
+.announce-pill {
+  display: inline-block;
+  padding: .12rem .5rem;
+  border-radius: 999px;
+  background: var(--accent, #f5b301);
+  color: #141414;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.announce-inner a {
+  color: var(--accent, #f5b301);
+  font-weight: 600;
+  white-space: nowrap;
+  margin-left: auto;
+}
 .flash {
   border: 1px solid var(--line); border-left: 3px solid var(--ok); border-radius: 8px;
   background: var(--surface); padding: .7rem 1rem; margin: 1rem auto 0;
