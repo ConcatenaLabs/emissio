@@ -202,6 +202,8 @@ func TestArcaWorkerInterruptedSendNeverRetries(t *testing.T) {
 	if _, err := createUser(a.db, "interrupted@x.io", "", "interrupted", ""); err != nil {
 		t.Fatal(err)
 	}
+	everyAccountMayDrawOnWallets(t, a)
+	a.db.Exec("INSERT INTO wallet_links(user_id,address,pubkey,created_at) VALUES(1,'tb1qlinked','02ab',0)")
 	target := workerTarget()
 	if _, err := a.db.Exec("INSERT INTO arca_sends(id,user_id,purpose,target,asset,atoms,state,created_at) VALUES(1,1,'roundtrip','','',0,'reserved',0)"); err != nil {
 		t.Fatal(err)
@@ -248,6 +250,8 @@ func TestArcaWorkerCompletedPaymentIdempotency(t *testing.T) {
 	if _, err := createUser(a.db, "once@x.io", "", "once", ""); err != nil {
 		t.Fatal(err)
 	}
+	everyAccountMayDrawOnWallets(t, a)
+	a.db.Exec("INSERT INTO wallet_links(user_id,address,pubkey,created_at) VALUES(1,'tb1qlinked','02ab',0)")
 	// Install the queue without starting execution, as during startup recovery.
 	a.arcaWorker = &arcaWorker{wake: make(chan struct{}, 1)}
 	a.db.Exec("INSERT INTO arca_sends(id,user_id,purpose,target,asset,atoms,state,created_at) VALUES(1,1,'roundtrip','','',0,'reserved',0)")
@@ -317,5 +321,73 @@ func TestArcaWorkerYieldsBetweenSyncSteps(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(a.cfg.ArcaDatadir, "calls.log"))
 	if !strings.Contains(string(b), "sync\nreceive\ncoins\n") {
 		t.Fatalf("job did not run between sync steps: %s", b)
+	}
+}
+
+func TestArcaWorkerRepeatName(t *testing.T) {
+	a, _, _ := newTestServer(t)
+	createUser(a.db, "repeat@x.io", "", "repeat", "")
+	a.arcaWorker = &arcaWorker{wake: make(chan struct{}, 1)}
+	for i := int64(1); i <= paymentsPerTask; i++ {
+		a.db.Exec("INSERT INTO arca_sends(id,user_id,purpose,target,asset,atoms,state,created_at) VALUES(?,1,'name','','',0,'reserved',0)", i)
+		var wg sync.WaitGroup
+		for j := 0; j < 12; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := a.enqueueArca(1, "name", "pay_lnaddr", "same@example.com", "", 0, i, "same"); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		var n int
+		a.db.QueryRow("SELECT COUNT(*) FROM arca_jobs").Scan(&n)
+		if n != int(i) {
+			t.Fatalf("jobs=%d, want %d", n, i)
+		}
+		a.db.Exec("UPDATE arca_sends SET state='sent' WHERE id=?", i)
+		a.db.Exec("UPDATE arca_jobs SET state='done' WHERE send_id=?", i)
+		if a.pendingArca(1, "name", "same@example.com", httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "/") {
+			t.Fatal("completed name request blocked a new payment")
+		}
+
+	}
+}
+
+func TestArcaWorkerRevokedEligibility(t *testing.T) {
+	a, _, _ := newTestServer(t)
+	createUser(a.db, "held@x.io", "", "held", "")
+	everyAccountMayDrawOnWallets(t, a)
+	a.db.Exec("INSERT INTO wallet_links(user_id,address,pubkey,created_at) VALUES(1,'tb1qlinked','02ab',0)")
+	a.arcaWorker = &arcaWorker{wake: make(chan struct{}, 1)}
+	a.db.Exec("INSERT INTO arca_sends(id,user_id,purpose,target,asset,atoms,state,created_at) VALUES(1,1,'name','','',0,'reserved',0)")
+	if err := a.enqueueArca(1, "name", "pay_lnaddr", "same@example.com", "", 0, 1, "name"); err != nil {
+		t.Fatal(err)
+	}
+	a.db.Exec("UPDATE users SET held=1 WHERE id=1")
+	a.runArcaJob()
+	var state string
+	a.db.QueryRow("SELECT state FROM arca_jobs").Scan(&state)
+	if state != "failed" {
+		t.Fatalf("state=%s", state)
+	}
+	var n int
+	a.db.QueryRow("SELECT COUNT(*) FROM arca_sends").Scan(&n)
+	if n != 0 {
+		t.Fatal("reservation retained")
+	}
+}
+
+func TestArcaWorkerCapsGrace(t *testing.T) {
+	a, _, _ := newTestServer(t)
+	a.arcaWorker = &arcaWorker{}
+	a.caps = invoiceCaps{at: time.Now().Add(-15 * time.Minute), list: []invoiceCap{{Asset: "asset", Atoms: 100}}}
+	if why := a.invoiceRefusal("asset", 1); why != "" {
+		t.Fatal(why)
+	}
+	a.caps.at = time.Now().Add(-31 * time.Minute)
+	if why := a.invoiceRefusal("asset", 1); !strings.Contains(why, "updating") {
+		t.Fatal(why)
 	}
 }

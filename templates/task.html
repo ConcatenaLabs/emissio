@@ -19,6 +19,7 @@
 {{with .Data.Wallet}}
 <div class="section">
   <h2>With Emissio</h2>
+  {{if .JobStatus}}<p class="notice">{{.JobStatus}}</p>{{end}}
   {{if not $.User}}
     <p class="muted"><a href="{{base}}/login">Sign in</a> to take part.</p>
   {{else if not .Available}}
@@ -253,7 +254,6 @@
 <form class="stack wide u-margin-top-1rem" method="post" action="{{base}}/tasks/{{$.Data.Task.Slug}}/wallet">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <label for="code">{{if eq .Kind "arca-invoice"}}Your receive code with an amount{{else if eq .Kind "arca-name"}}Your payment name{{else}}Your receive code{{end}}</label>
-  {{if .JobStatus}}<p class="notice">{{.JobStatus}}</p>{{end}}
   {{if .SnapshotStatus}}<p class="small muted">{{.SnapshotStatus}}</p>{{end}}
   {{if .Caps}}<p class="small muted">Emissio pays an invoice of up to {{.Caps}}.</p>{{end}}
   <input class="mono" type="text" id="code" name="code" required{{if eq .Kind "arca-name"}} placeholder="yourname@sequentiatestnet.com" autocapitalize="none"{{end}}>

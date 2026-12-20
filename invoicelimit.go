@@ -29,7 +29,8 @@ import (
 const (
 	maxInvoiceSats = 10_000 // the most Emissio pays a BTC invoice
 	maxInvoiceUSD  = 10.0   // about the most it pays an invoice in a Sequentia asset
-	capsFresh      = 10 * time.Minute
+	capsFresh      = 30 * time.Minute
+	capsRefresh    = 3 * time.Minute
 )
 
 // invoiceCap is the most Emissio pays one invoice in one asset.
@@ -157,7 +158,7 @@ func (a *App) invoiceCaps() []invoiceCap {
 		return a.shownCaps()
 	}
 	a.capsMu.Lock()
-	if a.caps.list != nil && time.Since(a.caps.at) < capsFresh {
+	if a.caps.list != nil && time.Since(a.caps.at) < capsRefresh {
 		list := a.caps.list
 		a.capsMu.Unlock()
 		return list
@@ -179,9 +180,7 @@ func (a *App) invoiceCaps() []invoiceCap {
 // shownCaps is the last list worked out, without waiting for a new one: what
 // a task page shows. BTC alone until the first list is in.
 func (a *App) shownCaps() []invoiceCap {
-	if !a.capsMu.TryLock() {
-		return []invoiceCap{btcCap()}
-	}
+	a.capsMu.Lock()
 	defer a.capsMu.Unlock()
 	if a.caps.list == nil || time.Since(a.caps.at) >= capsFresh {
 		return []invoiceCap{btcCap()}

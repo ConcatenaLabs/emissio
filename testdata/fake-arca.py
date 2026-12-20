@@ -27,7 +27,7 @@ if args[0] == "receive":
     if "--asset" in args: det["asset"] = args[args.index("--asset") + 1]; det["value"] = args[args.index("--amount") + 1]
     out({"request": "arca:" + binascii.hexlify(json.dumps(det).encode()).decode(), "details": det})
 if args[0] == "address": out({"address": "tb1qemissioemissioemissioemissioemissio0"})
-if args[0] == "info": out({"operator": "aa" * 32})
+if args[0] == "info": out({"operator": "aa" * 32, "genesis_hash": "bb" * 32})
 if args[0] == "balance": out(load("balance.json", {"arca": {"ab" * 32: {"live": "500000000"}}}))
 if args[0] == "send":
     sends = load("sends.json", []); sends.append({"request": args[1], "amount": args[args.index("--amount") + 1], "asset": args[args.index("--asset") + 1]})

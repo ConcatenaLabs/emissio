@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS arca_jobs (
  error TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS arca_jobs_user_purpose ON arca_jobs(user_id,purpose,id);
 CREATE INDEX IF NOT EXISTS arca_jobs_queue ON arca_jobs(state,id);
 CREATE UNIQUE INDEX IF NOT EXISTS arca_jobs_pending ON arca_jobs(user_id,purpose)
  WHERE state IN ('queued','running');
@@ -59,6 +61,9 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE arca_jobs SET state='done', error='', result='Payment sent.', updated_at=? WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state='sent')`, now()); err != nil {
+		return nil, err
+	}
 	if _, err = tx.Exec(`UPDATE arca_jobs SET state='failed', error='Payment interrupted; reconciliation required', updated_at=?
  WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state != 'reserved')`, now()); err != nil {
 		return nil, err
@@ -102,7 +107,9 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 					w.mu.Unlock()
 				}
 				w.mu.Lock()
-				w.operator, w.genesis = op, gen
+				if op != "" && gen != "" {
+					w.operator, w.genesis = op, gen
+				}
 				w.mu.Unlock()
 				runner.invoiceCaps()
 				runner.capsMu.Lock()
@@ -151,6 +158,9 @@ func (a *App) enqueueCode(uid int64, purpose, asset string, atoms int64) error {
 	return a.enqueueArca(uid, purpose, "new_code", "", asset, atoms, 0, fmt.Sprintf("code:%d:%s:%d", uid, purpose, previous))
 }
 func (a *App) enqueueArca(uid int64, purpose, kind, target, asset string, atoms, sendID int64, key string) error {
+	if kind == "pay_lnaddr" {
+		key = fmt.Sprintf("name:%d", sendID)
+	}
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
@@ -196,14 +206,15 @@ func (a *App) queuePayment(w http.ResponseWriter, r *http.Request, back string, 
 	}
 	key := fmt.Sprintf("pay:%d:%s:%s", slot.userID, slot.purpose, target)
 	if err := a.enqueueArca(slot.userID, slot.purpose, kind, target, "", 0, slot.id, key); err != nil {
-		a.redirect(w, r, back, "", err.Error())
+		log.Printf("arca: enqueue payment: %v", err)
+		a.redirect(w, r, back, "", "Could not queue your wallet request. Try again later.")
 		return
 	}
 	a.redirect(w, r, back, arcaPending, "")
 }
 func (a *App) pendingArca(uid int64, purpose, target string, w http.ResponseWriter, r *http.Request, back string) bool {
 	var state, result, why string
-	err := a.db.QueryRow(`SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=? AND (state IN ('queued','running') OR (target=? AND kind!='new_code' AND (state!='failed' OR EXISTS(SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state!='reserved')))) ORDER BY id DESC LIMIT 1`, uid, purpose, strings.TrimSpace(target)).Scan(&state, &result, &why)
+	err := a.db.QueryRow(`SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=? AND (state IN ('queued','running') OR (target=? AND kind NOT IN ('new_code','pay_lnaddr') AND (state!='failed' OR EXISTS(SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state!='reserved')))) ORDER BY id DESC LIMIT 1`, uid, purpose, strings.TrimSpace(target)).Scan(&state, &result, &why)
 	if err != nil {
 		return false
 	}
@@ -220,7 +231,7 @@ func (w *jobResponse) Header() http.Header         { return w.h }
 func (w *jobResponse) Write(p []byte) (int, error) { return len(p), nil }
 func (w *jobResponse) WriteHeader(int)             {}
 
-func (a *App) runArcaJob() bool {
+func (a *App) runArcaJob() (ran bool) {
 	if a.walletContext().Err() != nil {
 		return false
 	}
@@ -239,6 +250,31 @@ func (a *App) runArcaJob() bool {
 		return false
 	}
 	result, why := "", ""
+	defer func() {
+		if v := recover(); v != nil {
+			log.Printf("arca: job %d panic: %v\n%s", id, v, debug.Stack())
+			why = "Wallet request interrupted; please check its status."
+			ran = true
+		}
+		state := "done"
+		if why != "" {
+			state = "failed"
+		}
+		for {
+			_, e := a.db.Exec("UPDATE arca_jobs SET state=?,result=?,error=?,updated_at=? WHERE id=?", state, result, why, now(), id)
+			if e == nil {
+				a.releaseArcaReservation(sendID)
+				break
+			}
+			log.Printf("arca: job %d outcome not persisted: %v", id, e)
+			select {
+			case <-a.walletContext().Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+
 	if kind == "new_code" {
 		// If receive was persisted before a crash, its job needs no second code.
 		var key string
@@ -259,6 +295,8 @@ func (a *App) runArcaJob() bool {
 		err = a.db.QueryRow("SELECT state,ip FROM arca_sends WHERE id=?", sendID).Scan(&state, &ip)
 		if err != nil || state != "reserved" {
 			why = "Payment requires reconciliation; it will not be retried."
+		} else if !a.arcaPaymentEligible(uid, purpose) {
+			why = "This account or task is no longer eligible for a wallet payment."
 		} else {
 			req, _ := http.NewRequest(http.MethodPost, "http://localhost/", nil)
 			req.Form = url.Values{"code": {target}}
@@ -284,16 +322,6 @@ func (a *App) runArcaJob() bool {
 			}
 		}
 	}
-	state := "done"
-	if why != "" {
-		state = "failed"
-	}
-	_, err = a.db.Exec("UPDATE arca_jobs SET state=?,result=?,error=?,updated_at=? WHERE id=?", state, result, why, now(), id)
-	if err == nil {
-		a.releaseArcaReservation(sendID)
-	} else {
-		log.Printf("arca: job %d outcome not persisted: %v", id, err)
-	}
 	return true
 }
 
@@ -310,4 +338,30 @@ func (a *App) balanceSnapshot() (map[string]int64, time.Time) {
 		out[asset], _ = strconv.ParseInt(st["live"], 10, 64)
 	}
 	return out, w.balanceAt
+}
+
+// Recheck mutable eligibility immediately before any payment work.
+func (a *App) arcaPaymentEligible(uid int64, purpose string) bool {
+	u, err := getUserByID(a.db, uid)
+	if err != nil || u.Held || !hasVerified(a.db, uid) || walletLinkOf(a.db, uid) == nil || !walletLinkApproved(a.db, uid) {
+		return false
+	}
+	tasks, err := listTasks(a.db, true)
+	if err != nil {
+		return false
+	}
+	for _, task := range tasks {
+		if task.CheckKind != "arca-"+purpose {
+			continue
+		}
+		if !task.Active || (task.Cap > 0 && task.Awarded >= task.Cap) {
+			return false
+		}
+		var n int
+		if a.db.QueryRow("SELECT COUNT(*) FROM submissions WHERE user_id=? AND task_id=? AND status='approved'", uid, task.ID).Scan(&n) != nil {
+			return false
+		}
+		return n == 0
+	}
+	return false
 }
