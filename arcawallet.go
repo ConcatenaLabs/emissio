@@ -610,58 +610,64 @@ func (a *App) attribute(leaf, asset string, atoms int64, own recLeaf, named bool
 	return nil
 }
 
-// followArk reads what arrived at each account's Bitcoin ark address.
+// followArk matches received Bitcoin payments from one synced wallet history.
 func (a *App) followArk() {
-	rows, err := a.db.Query("SELECT id, ark_address FROM arca_codes WHERE ark_address != '' AND btc_sats = 0")
+	// Renewal does not expire an Ark address. Keep the latest code even when
+	// old (it is still displayed), plus replaced codes for a 30-day grace period.
+	rows, err := a.db.Query(`SELECT c.id, c.ark_address FROM arca_codes c
+		WHERE c.purpose = 'btc' AND c.ark_address != '' AND c.btc_sats = 0
+		AND (c.created_at >= ? OR NOT EXISTS (
+			SELECT 1 FROM arca_codes newer WHERE newer.user_id = c.user_id
+			AND newer.purpose = 'btc' AND newer.id > c.id))
+		AND NOT EXISTS (SELECT 1 FROM submissions s JOIN tasks t ON t.id = s.task_id
+			WHERE s.user_id = c.user_id AND t.check_kind = 'arca-pay-btc' AND s.status = 'approved')`, now()-30*86400)
 	if err != nil {
 		return
 	}
-	type open struct {
-		id   int64
-		addr string
-	}
-	var opens []open
+	opens := make(map[string][]int64)
 	for rows.Next() {
-		var o open
-		rows.Scan(&o.id, &o.addr)
-		opens = append(opens, o)
+		var id int64
+		var addr string
+		if err := rows.Scan(&id, &addr); err != nil {
+			rows.Close()
+			return
+		}
+		opens[addr] = append(opens[addr], id)
 	}
+	err = rows.Err()
 	rows.Close()
-	if len(opens) == 0 {
+	if err != nil || len(opens) == 0 {
 		return
 	}
-	// history syncs Bark; the lookups then read what it recorded.
-	var hist []json.RawMessage
-	if err := a.arca(5*time.Minute, &hist, "bitcoin", "--quiet", "history"); err != nil {
+	var moves []struct {
+		Status     string `json:"status"`
+		ReceivedOn []struct {
+			Destination struct {
+				Value string `json:"value"`
+			} `json:"destination"`
+			AmountSat int64 `json:"amount_sat"`
+		} `json:"received_on"`
+	}
+	if err := a.arca(5*time.Minute, &moves, "bitcoin", "--quiet", "history"); err != nil {
 		log.Printf("arca: bitcoin history: %v", err)
 		return
 	}
-	for _, o := range opens {
-		var moves []struct {
-			Status     string `json:"status"`
-			ReceivedOn []struct {
-				Destination struct {
-					Value string `json:"value"`
-				} `json:"destination"`
-				AmountSat int64 `json:"amount_sat"`
-			} `json:"received_on"`
-		}
-		if err := a.arca(time.Minute, &moves, "bitcoin", "--quiet", "address", "lookup", "--address", o.addr); err != nil {
+	totals := make(map[string]int64)
+	for _, m := range moves {
+		if m.Status != "successful" {
 			continue
 		}
-		var sats int64
-		for _, m := range moves {
-			if m.Status != "successful" {
-				continue
-			}
-			for _, r := range m.ReceivedOn {
-				if r.Destination.Value == o.addr {
-					sats += r.AmountSat
-				}
+		for _, r := range m.ReceivedOn {
+			if len(opens[r.Destination.Value]) > 0 {
+				totals[r.Destination.Value] += r.AmountSat
 			}
 		}
+	}
+	for addr, sats := range totals {
 		if sats > 0 {
-			a.db.Exec("UPDATE arca_codes SET btc_sats = ? WHERE id = ?", sats, o.id)
+			for _, id := range opens[addr] {
+				a.db.Exec("UPDATE arca_codes SET btc_sats = ? WHERE id = ? AND btc_sats = 0", sats, id)
+			}
 		}
 	}
 }

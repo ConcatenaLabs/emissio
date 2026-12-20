@@ -135,7 +135,7 @@ func TestArcaTasks(t *testing.T) {
 		t.Fatal("the BTC task opens the form before any BTC arrived")
 	}
 	moves, _ := json.Marshal([]map[string]any{{"status": "successful", "received_on": []map[string]any{{"destination": map[string]string{"type": "ark", "value": bc.Ark}, "amount_sat": 1500}}}})
-	os.WriteFile(filepath.Join(dir, "ark-"+bc.Ark+".json"), moves, 0o600)
+	os.WriteFile(filepath.Join(dir, "btc-history.json"), moves, 0o600)
 	app.followArca()
 	if page := get(t, client, srv.URL+"/tasks/web-wallet-btc"); !strings.Contains(page, "Submit evidence") {
 		t.Fatal("the BTC task stays closed after the BTC arrived")
@@ -271,4 +271,73 @@ func TestPaymentNameTask(t *testing.T) {
 	if m := submit(); !strings.Contains(m, "Checked and credited") {
 		t.Fatalf("right amount: %q", m)
 	}
+}
+
+func TestFollowArkHistory(t *testing.T) {
+	app, srv, client := newTestServer(t)
+	register(t, client, srv.URL, "history@x.io")
+	dir := t.TempDir()
+	app.cfg.ArcaBin, _ = filepath.Abs("testdata/fake-arca.py")
+	app.cfg.ArcaDatadir = dir
+	add := func(addr string, age int64) {
+		t.Helper()
+		_, err := app.db.Exec("INSERT INTO arca_codes (user_id, purpose, request, owner, owner_nonce, ark_address, created_at) VALUES (1, 'btc', '', '', '', ?, ?)", addr, now()-age)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("stale", 31*86400)
+	add("recent-replaced", 60)
+	add("latest", 40*86400) // Latest displayed code must survive the age cutoff.
+	history := `[
+		{"status":"successful","received_on":[{"destination":{"type":"ark","value":"recent-replaced"},"amount_sat":120},{"destination":{"type":"ark","value":"latest"},"amount_sat":230},{"destination":{"type":"ark","value":"stale"},"amount_sat":999}]},
+		{"status":"successful","received_on":[{"destination":{"type":"ark","value":"latest"},"amount_sat":70}]},
+		{"status":"pending","received_on":[{"destination":{"type":"ark","value":"latest"},"amount_sat":900}]},
+		{"status":"failed","received_on":[{"destination":{"type":"ark","value":"recent-replaced"},"amount_sat":900}]},
+		{"status":"canceled","received_on":[{"destination":{"type":"ark","value":"recent-replaced"},"amount_sat":900}]}
+	]`
+	if err := os.WriteFile(filepath.Join(dir, "btc-history.json"), []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.followArk()
+	for addr, want := range map[string]int64{"stale": 0, "recent-replaced": 120, "latest": 300} {
+		var got int64
+		if err := app.db.QueryRow("SELECT btc_sats FROM arca_codes WHERE ark_address = ?", addr).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: got %d, want %d", addr, got, want)
+		}
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "bitcoin-calls.log"))
+	if err != nil || string(calls) != "history\n" {
+		t.Fatalf("calls %q: %v", calls, err)
+	}
+	assertNoBitcoinCalls := func() {
+		t.Helper()
+		path := filepath.Join(dir, "bitcoin-calls.log")
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		app.followArk()
+		calls, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("unexpected Bitcoin calls: %s", calls)
+		}
+	}
+	// Only the stale replaced unpaid code remains: no Bitcoin command.
+	assertNoBitcoinCalls()
+	add("approved", 0)
+	if _, err := app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) SELECT 1, id, 'approved', ? FROM tasks WHERE slug = 'web-wallet-btc'", now()); err != nil {
+		t.Fatal(err)
+	}
+	assertNoBitcoinCalls()
+	// Admin-editable slugs must not affect approved-account exclusion.
+	if _, err := app.db.Exec("UPDATE tasks SET slug = 'renamed-wallet-btc' WHERE check_kind = 'arca-pay-btc'"); err != nil {
+		t.Fatal(err)
+	}
+	assertNoBitcoinCalls()
 }
