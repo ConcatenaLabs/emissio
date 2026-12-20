@@ -12,6 +12,7 @@ package main
 // that asset and not as a count of its smallest units.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,12 +153,19 @@ func btcCap() invoiceCap {
 // the feed gives. Worked out at most every few minutes; on a failure the
 // last list stands, or BTC alone.
 func (a *App) invoiceCaps() []invoiceCap {
+	if a.arcaWorker != nil {
+		return a.shownCaps()
+	}
+	a.capsMu.Lock()
+	if a.caps.list != nil && time.Since(a.caps.at) < capsFresh {
+		list := a.caps.list
+		a.capsMu.Unlock()
+		return list
+	}
+	a.capsMu.Unlock()
+	list, err := a.workOutCaps()
 	a.capsMu.Lock()
 	defer a.capsMu.Unlock()
-	if a.caps.list != nil && time.Since(a.caps.at) < capsFresh {
-		return a.caps.list
-	}
-	list, err := a.workOutCaps()
 	if err != nil {
 		log.Printf("invoice limits: %v", err)
 		if a.caps.list != nil {
@@ -175,7 +183,7 @@ func (a *App) shownCaps() []invoiceCap {
 		return []invoiceCap{btcCap()}
 	}
 	defer a.capsMu.Unlock()
-	if a.caps.list == nil {
+	if a.caps.list == nil || time.Since(a.caps.at) >= capsFresh {
 		return []invoiceCap{btcCap()}
 	}
 	return a.caps.list
@@ -195,18 +203,21 @@ func (a *App) workOutCaps() ([]invoiceCap, error) {
 	var prices map[string]struct {
 		Price float64 `json:"price"`
 	}
-	if err := getJSON(a.cfg.PricesURL, &prices); err != nil {
+	if err := getJSONContext(a.walletContext(), a.cfg.PricesURL, &prices); err != nil {
 		return list, err
 	}
 	var more []invoiceCap
 	for asset := range bal.Arca {
+		if a.arcaYield != nil {
+			a.arcaYield()
+		}
 		var reg struct {
 			Contract struct {
 				Ticker    string `json:"ticker"`
 				Precision *int   `json:"precision"`
 			} `json:"contract"`
 		}
-		if getJSON(a.cfg.RegistryURL+"/"+asset, &reg) != nil || reg.Contract.Ticker == "" {
+		if getJSONContext(a.walletContext(), a.cfg.RegistryURL+"/"+asset, &reg) != nil || reg.Contract.Ticker == "" {
 			continue
 		}
 		precision := 0
@@ -230,8 +241,15 @@ func (a *App) workOutCaps() ([]invoiceCap, error) {
 }
 
 func getJSON(url string, out any) error {
+	return getJSONContext(context.Background(), url, out)
+}
+func getJSONContext(ctx context.Context, url string, out any) error {
 	c := http.Client{Timeout: 15 * time.Second}
-	resp, err := c.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}
@@ -266,6 +284,14 @@ func groupThousands(n int64) string {
 // or "" when it pays it.
 func (a *App) invoiceRefusal(asset string, amt int64) string {
 	list := a.invoiceCaps()
+	if (a.arcaWorker != nil || a.arcaContext != nil) && asset != "btc" {
+		a.capsMu.Lock()
+		fresh := a.caps.list != nil && time.Since(a.caps.at) < capsFresh
+		a.capsMu.Unlock()
+		if !fresh {
+			return "Invoice limits are updating. Try again shortly."
+		}
+	}
 	for _, c := range list {
 		if c.Asset != asset {
 			continue

@@ -40,7 +40,7 @@ import (
 	"time"
 )
 
-const arcaSchema = `
+const arcaSchema = arcaJobSchema + `
 CREATE TABLE IF NOT EXISTS arca_codes (
 	id INTEGER PRIMARY KEY,
 	user_id INTEGER NOT NULL REFERENCES users(id),
@@ -83,9 +83,15 @@ func (a *App) arcaOn() bool { return a.cfg.ArcaBin != "" && a.cfg.ArcaDatadir !=
 // arca runs one arca command under the wallet's lock and decodes its JSON.
 // A refusal comes back as an error carrying the wallet's own message.
 func (a *App) arca(timeout time.Duration, out any, args ...string) error {
+	if a.arcaWorker != nil {
+		return errors.New("wallet commands belong to the worker")
+	}
+	if a.arcaYield != nil {
+		a.arcaYield()
+	}
 	a.arcaMu.Lock()
 	defer a.arcaMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(a.walletContext(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.cfg.ArcaBin, append([]string{"--datadir", a.cfg.ArcaDatadir}, args...)...)
 	raw, err := cmd.Output()
@@ -162,6 +168,9 @@ func codeParts(code string) (addr, ark, req, invoice string) {
 // request and, when the Bitcoin side is set up, a Bitcoin ark address of
 // its own. A request may name the asset and amount it asks for.
 func (a *App) newCode(userID int64, purpose, asset string, atoms int64) (string, error) {
+	if a.arcaWorker != nil {
+		return "", a.enqueueCode(userID, purpose, asset, atoms)
+	}
 	args := []string{"receive"}
 	if asset != "" {
 		args = append(args, "--asset", asset, "--amount", strconv.FormatInt(atoms, 10))
@@ -696,23 +705,6 @@ func (a *App) followInvoices() {
 	}
 }
 
-func (a *App) startArcaFollower() {
-	if !a.arcaOn() {
-		return
-	}
-	go func() {
-		for {
-			time.Sleep(a.followArca())
-		}
-	}()
-	go func() { // the invoice limits a task page shows (invoicelimit.go)
-		for {
-			a.invoiceCaps()
-			time.Sleep(capsFresh)
-		}
-	}()
-}
-
 // ---------- invoices ----------
 
 var bolt11Re = regexp.MustCompile(`(?i)^ln([a-z]+?)(\d+)([munp]?)1[02-9ac-hj-np-z]+$`)
@@ -796,6 +788,9 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 	// the code or payment it makes; and one paying request of a network
 	// address at a time, for the address's daily limit.
 	defer a.claims.lock(fmt.Sprintf("arca:%d:%s", user.ID, purpose))()
+	if a.arcaWorker != nil && a.pendingArca(user.ID, purpose, r.FormValue("code"), w, r, back) {
+		return
+	}
 	switch task.CheckKind {
 	case "arca-pay-code", "arca-pay-btc", "arca-swap":
 		if ok, from := a.renewable(user.ID, purpose, a.codeOf(user.ID, purpose)); !ok {
@@ -807,7 +802,7 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, back, "", "Emissio could not make a receive code just now. Try again later.")
 			return
 		}
-		a.redirect(w, r, back, "Your receive code from Emissio is below.", "")
+		a.redirect(w, r, back, a.codeMessage("Your receive code from Emissio is below."), "")
 	case "arca-roundtrip", "arca-invoice", "arca-name":
 		// Emissio's wallet pays only a verified account whose wallet link
 		// is approved, not merely stored by its check.
@@ -845,7 +840,7 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 			a.redirect(w, r, back, "", "Emissio has paid enough accounts from your network today. Try again tomorrow.")
 			return
 		}
-		res, err := a.db.Exec("INSERT INTO arca_sends (user_id, purpose, target, asset, atoms, state, ref, ip, created_at) VALUES (?, ?, '', '', 0, 'reserved', '', ?, ?)",
+		res, err := a.db.Exec("INSERT INTO arca_sends (id, user_id, purpose, target, asset, atoms, state, ref, ip, created_at) SELECT 1 + MAX(id), ?, ?, '', '', 0, 'reserved', '', ?, ? FROM (SELECT COALESCE(MAX(id),0) AS id FROM arca_sends UNION ALL SELECT COALESCE(MAX(send_id),0) FROM arca_jobs)",
 			user.ID, purpose, clientIP(r), now())
 		unlockIP()
 		if err != nil {
@@ -856,7 +851,7 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 		slot := &paySlot{id: id, userID: user.ID, purpose: purpose, ip: clientIP(r)}
 		// Given back only while the payment was never begun: a `begun` row
 		// is never removed.
-		defer a.db.Exec("DELETE FROM arca_sends WHERE id = ? AND state = 'reserved'", slot.id)
+		defer a.releaseArcaReservation(slot.id)
 		switch task.CheckKind {
 		case "arca-roundtrip":
 			a.payCode(w, r, user, back, purpose, r.FormValue("code"), "Emissio has paid your receive code. Send back what arrived, to Emissio's code below.", slot)
@@ -885,7 +880,7 @@ func (a *App) renewReturnCode(w http.ResponseWriter, r *http.Request, user *User
 		a.redirect(w, r, back, "", "Emissio could not make a code just now. Try again later.")
 		return
 	}
-	a.redirect(w, r, back, "Your new code is below. Send back what arrived to it; a return to the earlier one still counts.", "")
+	a.redirect(w, r, back, a.codeMessage("Your new code is below. Send back what arrived to it; a return to the earlier one still counts."), "")
 }
 
 // paySlot is the place a paying request took in arca_sends.
@@ -902,9 +897,9 @@ type paySlot struct {
 // so nothing can still hold one of them. A one-shot command (createadmin,
 // reseed-tasks) runs beside the serving process and never does, as a request
 // in flight there holds its place. Only `reserved` rows: a payment begun
-// (`begun`) is never removed.
+// (`begun`) is never removed. Queued and running jobs retain their reservations.
 func clearReservations(db *sql.DB) {
-	if res, err := db.Exec("DELETE FROM arca_sends WHERE state = 'reserved'"); err != nil {
+	if res, err := db.Exec("DELETE FROM arca_sends WHERE state = 'reserved' AND id NOT IN (SELECT send_id FROM arca_jobs WHERE state IN ('queued', 'running'))"); err != nil {
 		log.Printf("arca: reserved payment places not cleared: %v", err)
 	} else if n, _ := res.RowsAffected(); n > 0 {
 		log.Printf("arca: %d payment places left by a stop cleared", n)
@@ -951,7 +946,7 @@ func (a *App) fillSlot(slot *paySlot, target, asset string, atoms int64, state, 
 // recordAnew writes a payment the wallet made in a new row, when its own row
 // is gone. When even that fails, the log line is its record.
 func (a *App) recordAnew(slot *paySlot, target, asset string, atoms int64, state, ref, what string) {
-	res, err := a.db.Exec("INSERT INTO arca_sends (user_id, purpose, target, asset, atoms, state, ref, ip, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+	res, err := a.db.Exec("INSERT INTO arca_sends (id, user_id, purpose, target, asset, atoms, state, ref, ip, created_at) SELECT 1 + MAX(id),?,?,?,?,?,?,?,?,? FROM (SELECT COALESCE(MAX(id),0) AS id FROM arca_sends UNION ALL SELECT COALESCE(MAX(send_id),0) FROM arca_jobs)",
 		slot.userID, slot.purpose, target, asset, atoms, state, ref, slot.ip, now())
 	if err != nil {
 		log.Printf("arca: payment %d not recorded anywhere (%v): account %d, %s, %s: reconcile it by hand", slot.id, err, slot.userID, slot.purpose, what)
@@ -988,6 +983,10 @@ func (a *App) payCode(w http.ResponseWriter, r *http.Request, user *User, back, 
 		return
 	}
 	op, genesis := a.arcaChain()
+	if (a.arcaWorker != nil || a.arcaContext != nil) && op == "" {
+		a.redirect(w, r, back, "", "Wallet metadata is updating. Try again shortly.")
+		return
+	}
 	req, err := expandRequest(req, op, genesis)
 	if err != nil {
 		a.redirect(w, r, back, "", "That receive code cannot be paid here: "+err.Error()+".")
@@ -1012,6 +1011,10 @@ func (a *App) payCode(w http.ResponseWriter, r *http.Request, user *User, back, 
 	}
 	if d.Until != 0 && d.Until < time.Now().Unix()+3600 {
 		a.redirect(w, r, back, "", "That receive code has lapsed: show a new one in your wallet and paste it.")
+		return
+	}
+	if a.arcaWorker != nil {
+		a.queuePayment(w, r, back, slot, "send", req)
 		return
 	}
 	asset, atoms, err := a.arcaPick()
@@ -1087,6 +1090,10 @@ func (a *App) payName(w http.ResponseWriter, r *http.Request, user *User, back, 
 		a.redirect(w, r, back, "", "A name has 3 to 32 characters: lowercase letters, digits, - and _.")
 		return
 	}
+	if a.arcaWorker != nil {
+		a.queuePayment(w, r, back, slot, "pay_lnaddr", name)
+		return
+	}
 	code, err := a.resolveName(name)
 	if err != nil {
 		a.redirect(w, r, back, "", err.Error())
@@ -1098,7 +1105,7 @@ func (a *App) payName(w http.ResponseWriter, r *http.Request, user *User, back, 
 // resolveName asks the name service for the receive code of the wallet
 // holding a name. A wallet that is not open gives none Emissio can pay.
 func (a *App) resolveName(name string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(a.walletContext(), 20*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.LnaddrURL+"/lnaddr/"+name, nil)
 	resp, err := http.DefaultClient.Do(req)
@@ -1158,6 +1165,30 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		a.redirect(w, r, back, "", why)
 		return
 	}
+	if a.arcaWorker != nil {
+		a.queuePayment(w, r, back, slot, "pay_invoice", inv)
+		return
+	}
+	if a.arcaContext != nil && asset == "btc" {
+		var bal struct {
+			Spendable int64 `json:"spendable_sat"`
+		}
+		if err := a.arca(time.Minute, &bal, "bitcoin", "--quiet", "balance"); err != nil || bal.Spendable < amt {
+			a.redirect(w, r, back, "", "Emissio has insufficient live funds. Try again later.")
+			return
+		}
+	}
+	if a.arcaContext != nil && asset != "btc" {
+		var bal struct {
+			Arca map[string]map[string]string `json:"arca"`
+		}
+		err := a.arca(time.Minute, &bal, "balance", "--without-bitcoin")
+		live, _ := strconv.ParseInt(bal.Arca[asset]["live"], 10, 64)
+		if err != nil || live < amt {
+			a.redirect(w, r, back, "", "Emissio has insufficient live funds. Try again later.")
+			return
+		}
+	}
 	var out struct {
 		Payment *struct {
 			State       string `json:"state"`
@@ -1206,6 +1237,9 @@ func (a *App) arcaAddress() string {
 	if a.db.QueryRow("SELECT value FROM kv WHERE key = 'arca_address'").Scan(&addr) == nil && addr != "" {
 		return addr
 	}
+	if a.arcaWorker != nil {
+		return ""
+	}
 	var raw string
 	if a.arca(time.Minute, &raw, "address") != nil {
 		return ""
@@ -1236,6 +1270,11 @@ func (a *App) arcaOperator() string {
 // arcaChain is the operator key and the chain's genesis hash of Emissio's
 // wallet, or empty strings when the wallet does not answer.
 func (a *App) arcaChain() (operator, genesis string) {
+	if a.arcaWorker != nil {
+		a.arcaWorker.mu.RLock()
+		defer a.arcaWorker.mu.RUnlock()
+		return a.arcaWorker.operator, a.arcaWorker.genesis
+	}
 	var info struct {
 		Operator string `json:"operator"`
 		Genesis  string `json:"genesis_hash"`
@@ -1366,18 +1405,20 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 
 // arcaView is what a web wallet task's page shows.
 type arcaView struct {
-	Kind      string
-	Code      string // Emissio's receive code for this account and task
-	Spent     bool   // that code was paid already: it takes no other payment
-	Sent      bool   // Emissio has paid the account (the amount is not shown)
-	SentAt    int64
-	Ready     bool   // the task's check passes now, so the submission form opens
-	Next      string // what the check still misses, when not Ready
-	Linked    bool
-	Available bool
-	Caps      string // the invoice task: the most Emissio pays, in each asset
-	Renew     bool   // a new code can be had now
-	RenewAt   int64  // or from when, while the code shown is unpaid
+	Kind           string
+	Code           string // Emissio's receive code for this account and task
+	Spent          bool   // that code was paid already: it takes no other payment
+	Sent           bool   // Emissio has paid the account (the amount is not shown)
+	SentAt         int64
+	Ready          bool   // the task's check passes now, so the submission form opens
+	Next           string // what the check still misses, when not Ready
+	Linked         bool
+	Available      bool
+	JobStatus      string
+	SnapshotStatus string
+	Caps           string // the invoice task: the most Emissio pays, in each asset
+	Renew          bool   // a new code can be had now
+	RenewAt        int64  // or from when, while the code shown is unpaid
 	// What Emissio's wallet asks before it pays the account: a verified
 	// social account, and the wallet link approved, not merely stored.
 	Verified, LinkApproved bool
@@ -1409,6 +1450,24 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 		}
 	}
 	purpose := arcaPurpose(task.CheckKind)
+	if a.arcaWorker != nil {
+		var state, result, why string
+		if a.db.QueryRow("SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=? ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&state, &result, &why) == nil {
+			v.JobStatus = result
+			if why != "" {
+				v.JobStatus = why
+			}
+			if state == "queued" || state == "running" {
+				v.JobStatus = arcaPending
+			}
+		}
+		_, at := a.balanceSnapshot()
+		if at.IsZero() {
+			v.SnapshotStatus = "Wallet balances are updating. Payments are checked when processed."
+		} else if time.Since(at) > capsFresh {
+			v.SnapshotStatus = "Wallet balances are out of date. Payments are checked when processed."
+		}
+	}
 	if c := a.codeOf(user.ID, purpose); c != nil {
 		v.Code = a.receiveCode(c)
 		v.Spent = c.PaidAt != 0
