@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // from posts a form as a client at a network address.
@@ -149,4 +150,28 @@ func TestAdminDesk(t *testing.T) {
 		t.Fatalf("tester read an export: %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestAdminQueueClosedCompetitionEntry(t *testing.T) {
+	app, srv, admin := newTestServer(t)
+	register(t, admin, srv.URL, "reviewer@example.com")
+	for _, query := range []string{
+		"UPDATE users SET is_admin = 1 WHERE id = 1",
+		"INSERT INTO competitions (id, slug, title, closes_at) VALUES (999, 'closed-entry', 'Closed competition regression', 1)",
+		"INSERT INTO entries (comp_id, user_id, url, created_at, updated_at) VALUES (999, 1, 'https://example.com/entry-106', 1, 1)",
+	} {
+		if _, err := app.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := app.db.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("connection limit = %d, want 1", got)
+	}
+	admin.Timeout = time.Second
+	body := get(t, admin, srv.URL+"/admin/queue")
+	for _, want := range []string{"Closed competition regression", "https://example.com/entry-106", "/admin/competitions/closed-entry"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("queue lacks %q", want)
+		}
+	}
 }
