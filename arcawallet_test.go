@@ -313,20 +313,31 @@ func TestFollowArkHistory(t *testing.T) {
 	if err != nil || string(calls) != "history\n" {
 		t.Fatalf("calls %q: %v", calls, err)
 	}
+	assertNoBitcoinCalls := func() {
+		t.Helper()
+		path := filepath.Join(dir, "bitcoin-calls.log")
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		app.followArk()
+		calls, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("unexpected Bitcoin calls: %s", calls)
+		}
+	}
 	// Only the stale replaced unpaid code remains: no Bitcoin command.
-	if err := os.Remove(filepath.Join(dir, "calls.log")); err != nil {
-		t.Fatal(err)
-	}
-	app.followArk()
-	if calls, _ := os.ReadFile(filepath.Join(dir, "calls.log")); len(calls) != 0 {
-		t.Fatalf("stale calls: %s", calls)
-	}
+	assertNoBitcoinCalls()
 	add("approved", 0)
 	if _, err := app.db.Exec("INSERT INTO submissions (user_id, task_id, status, created_at) SELECT 1, id, 'approved', ? FROM tasks WHERE slug = 'web-wallet-btc'", now()); err != nil {
 		t.Fatal(err)
 	}
-	app.followArk()
-	if calls, _ := os.ReadFile(filepath.Join(dir, "calls.log")); len(calls) != 0 {
-		t.Fatalf("approved calls: %s", calls)
+	assertNoBitcoinCalls()
+	// Admin-editable slugs must not affect approved-account exclusion.
+	if _, err := app.db.Exec("UPDATE tasks SET slug = 'renamed-wallet-btc' WHERE check_kind = 'arca-pay-btc'"); err != nil {
+		t.Fatal(err)
 	}
+	assertNoBitcoinCalls()
 }

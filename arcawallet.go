@@ -620,7 +620,7 @@ func (a *App) followArk() {
 			SELECT 1 FROM arca_codes newer WHERE newer.user_id = c.user_id
 			AND newer.purpose = 'btc' AND newer.id > c.id))
 		AND NOT EXISTS (SELECT 1 FROM submissions s JOIN tasks t ON t.id = s.task_id
-			WHERE s.user_id = c.user_id AND t.slug = 'web-wallet-btc' AND s.status = 'approved')`, now()-30*86400)
+			WHERE s.user_id = c.user_id AND t.check_kind = 'arca-pay-btc' AND s.status = 'approved')`, now()-30*86400)
 	if err != nil {
 		return
 	}
