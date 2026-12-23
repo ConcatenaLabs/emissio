@@ -31,13 +31,6 @@
     </nav>
   </div>
 </header>
-<div class="announce-bar" role="region" aria-label="Testnet upgrade announcement">
-  <div class="wrap announce-inner">
-    <span class="announce-pill">Testnet upgrade</span>
-    <span><strong>Sequentia Core 25.3.0</strong> activates at block <strong>265,500</strong> (explicit block finality, on-chain stake authorization, native BTC payment proofs). Node operators: update before activation.</span>
-    <a href="https://sequentiatestnet.com/download/core/">Download v25.3.0 &#8594;</a>
-  </div>
-</div>
 {{if .Flash}}<div class="wrap"><div class="flash" data-message{{if credited .Flash}} data-credited{{end}}>{{.Flash}}</div></div>{{end}}
 {{if .Error}}<div class="wrap"><div class="flash err" data-message data-error>{{.Error}}</div></div>{{end}}
 {{if or .Flash .Error}}<script type="module" src="{{base}}/static/message-dialog.js"></script>{{end}}
