@@ -14,12 +14,15 @@ import (
 
 // Page is the data envelope every template receives.
 type Page struct {
-	Title string
-	User  *User
-	CSRF  string
-	Flash string
-	Error string
-	Data  any
+	Title              string
+	User               *User
+	CSRF               string
+	Flash              string
+	Error              string
+	CoreWarning        *CoreCompatWarning
+	LocalCompatEnabled bool
+	CompatConfigJSON   string
+	Data               any
 }
 
 func (a *App) render(w http.ResponseWriter, r *http.Request, name string, title string, data any) {
@@ -28,13 +31,25 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, name string, title 
 		a.serverError(w, err)
 		return
 	}
+	var serverWarning *CoreCompatWarning
+	if user != nil && user.IsAdmin {
+		serverWarning = a.currentCoreWarning()
+	}
+	localCompat := a.hasLocalConnector()
+	compatJSON := ""
+	if localCompat {
+		compatJSON = a.compatConfigJSON()
+	}
 	p := Page{
-		Title: title,
-		User:  user,
-		CSRF:  csrfToken(token),
-		Flash: r.URL.Query().Get("m"),
-		Error: r.URL.Query().Get("e"),
-		Data:  data,
+		Title:              title,
+		User:               user,
+		CSRF:               csrfToken(token),
+		Flash:              r.URL.Query().Get("m"),
+		Error:              r.URL.Query().Get("e"),
+		CoreWarning:        serverWarning,
+		LocalCompatEnabled: localCompat,
+		CompatConfigJSON:   compatJSON,
+		Data:               data,
 	}
 	t, ok := a.tpls[name]
 	if !ok {

@@ -350,7 +350,9 @@ All configuration is environment variables (`loadConfig` in `main.go`):
 | `EMISSIO_USDX_ASSET` | the testnet's USDX id | Asset id of USDX, the fee asset of the fee-list tasks |
 | `EMISSIO_BTC_PEERS` | empty | The box Bitcoin node's peer list, written by a timer on the box; with `EMISSIO_ANCHOR_SEEN`, enables the own-Bitcoin-node check |
 | `EMISSIO_ANCHOR_SEEN` | empty | The shared Bitcoin endpoint's record of each address's last call, e.g. `http://127.0.0.1:48400/last-seen` |
-| `EMISSIO_CLI`, `EMISSIO_DATADIR` | empty | `sequentia-cli` path and the public node's data directory; enables the peer-based checks, the ten-minute sighting poller and Emissio's wallet |
+| `EMISSIO_CLI`, `EMISSIO_DATADIR` | empty | `sequentia-cli` path and the public node's data directory; enables the peer-based checks, the ten-minute sighting poller, the connected-node compatibility check, and Emissio's wallet |
+| `EMISSIO_NETWORK` | `testnet` | Canonical Sequentia Core network (`testnet`, `mainnet`, or `regtest`) used to evaluate connected-node compatibility rules (independent of `EMISSIO_PAYOUT_NETWORK`) |
+| `EMISSIO_CORE_COMPAT_RULES` | built-in (`testnet: 25.3.2`) | Optional JSON array or network-keyed map of per-network `{network, min_version, upgrade_url, guidance}` rules merged onto the built-in compatibility table |
 | `EMISSIO_COMPAGES` | empty | Compages' API base, for the bridge checks (empty sends bridge evidence to review) |
 | `EMISSIO_POOLS` | empty | The pool board's feed, for the delegation checks (empty sends them to review) |
 | `EMISSIO_SUMS` | empty | The download page's checksum list, for the release check |
