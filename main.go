@@ -89,6 +89,12 @@ type Config struct {
 	// The wallets the link task offers to connect (connect.go), in order.
 	Connectors []string
 
+	// Network ("testnet", "mainnet", "regtest") and maintainable per-network
+	// Sequentia Core compatibility rules (compat.go). Defaults to "testnet"
+	// (independent of PayoutNetwork) and DefaultCoreCompatRules.
+	Network         string
+	CoreCompatRules map[string]CoreCompatRule
+
 	// Mail (mail.go): an SMTP submission service. Without a host and a
 	// sender, email verification and reset by email are off.
 	SMTPHost  string
@@ -188,6 +194,15 @@ func loadConfig() Config {
 	cfg.Contact = strings.TrimSpace(envOr("EMISSIO_CONTACT", ""))
 	cfg.RegBurst, _ = strconv.ParseInt(envOr("EMISSIO_REG_BURST", "20"), 10, 64)
 	cfg.AutoBurst, _ = strconv.ParseInt(envOr("EMISSIO_AUTO_BURST", "8"), 10, 64)
+	cfg.Network = normalizeCoreNetwork(envOr("EMISSIO_NETWORK", "testnet"))
+	if !isValidCoreNetwork(cfg.Network) {
+		log.Fatalf("EMISSIO_NETWORK: %q must be testnet, mainnet, or regtest", cfg.Network)
+	}
+	rules, err := parseCoreCompatRulesJSON(os.Getenv("EMISSIO_CORE_COMPAT_RULES"))
+	if err != nil {
+		log.Fatalf("EMISSIO_CORE_COMPAT_RULES: %v", err)
+	}
+	cfg.CoreCompatRules = rules
 	return cfg
 }
 
@@ -221,6 +236,9 @@ type App struct {
 	tgMu            sync.Mutex // one read of the bot's messages at a time (tgbot.go)
 	capsMu          sync.Mutex // guards caps
 	caps            invoiceCaps
+	compatMu        sync.RWMutex
+	coreWarning     *CoreCompatWarning
+	compatDirty     bool
 }
 
 func NewApp(cfg Config, db *sql.DB) *App {
@@ -241,6 +259,7 @@ func NewApp(cfg Config, db *sql.DB) *App {
 		}
 	}
 	a.tpls = parseTemplates(cfg)
+	a.loadCoreCompatWarning()
 	return a
 }
 
@@ -426,6 +445,7 @@ func main() {
 
 	app := NewApp(cfg, db)
 	app.startPeerPoller()
+	app.startCoreCompatPoller()
 	app.startWaitPoller()
 	app.startPayoutFollower()
 	clearReservations(db)

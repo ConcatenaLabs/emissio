@@ -31,6 +31,25 @@
     </nav>
   </div>
 </header>
+{{if .CoreWarning}}
+<div class="compat-bar" id="server-core-compat-banner" role="alert" aria-label="Server Sequentia Core compatibility warning" data-server-warning="1">
+  <div class="wrap compat-inner">
+    <span class="compat-pill">Server upgrade required</span>
+    <span data-compat-text>Emissio server Sequentia Core ({{.CoreWarning.Network}}) is <strong>{{.CoreWarning.RunningVersion}}</strong>; minimum compatible version is <strong>{{.CoreWarning.MinVersion}}</strong>. {{.CoreWarning.Guidance}}</span>
+    {{if .CoreWarning.UpgradeURL}}<a data-compat-link href="{{.CoreWarning.UpgradeURL}}">Upgrade to v{{.CoreWarning.MinVersion}} &#8594;</a>{{end}}
+  </div>
+</div>
+{{end}}
+{{if .LocalCompatEnabled}}
+<div class="compat-bar" id="local-core-compat-banner" role="alert" aria-label="Local Sequentia Core compatibility warning" hidden data-compat-config="{{.CompatConfigJSON}}">
+  <div class="wrap compat-inner">
+    <span class="compat-pill">Upgrade required</span>
+    <span data-compat-text></span>
+    <a data-compat-link hidden></a>
+  </div>
+</div>
+<script type="module" src="{{base}}/static/node-compat.js"></script>
+{{end}}
 {{if .Flash}}<div class="wrap"><div class="flash" data-message{{if credited .Flash}} data-credited{{end}}>{{.Flash}}</div></div>{{end}}
 {{if .Error}}<div class="wrap"><div class="flash err" data-message data-error>{{.Error}}</div></div>{{end}}
 {{if or .Flash .Error}}<script type="module" src="{{base}}/static/message-dialog.js"></script>{{end}}
