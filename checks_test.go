@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Staking scripts as the node builds them (getstakescript, getdelegationscript
@@ -264,42 +265,200 @@ func TestChecks(t *testing.T) {
 	run([]c{{"first-transaction", "first", "", vReview, "explorer unreachable"}})
 }
 
-// fakeCLI writes a stand-in sequentia-cli that answers getpeerinfo.
 func fakeCLI(t *testing.T, peers string) string {
+	t.Helper()
 	dir := t.TempDir()
-	p := filepath.Join(dir, "cli")
-	os.WriteFile(filepath.Join(dir, "peers.json"), []byte(peers), 0o600)
-	os.WriteFile(p, []byte("#!/bin/sh\ncat "+filepath.Join(dir, "peers.json")+"\n"), 0o700)
-	return p
+	script := `#!/bin/sh
+case "$1" in -datadir=?*) ;; *) exit 1 ;; esac
+case "$2" in
+	getblockcount) cat "${0%/*}/tip" ;;
+	getpeerinfo) cat "${0%/*}/peers.json" ;;
+	*) exit 1 ;;
+esac
+`
+	for name, body := range map[string]string{"tip": " 276958 \n", "peers.json": peers, "cli": script} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(dir, "cli")
 }
 
-func TestReleaseCheck(t *testing.T) {
-	code := "0123456789"
+func follower(code string, now time.Time) peer {
+	return peer{
+		ID: 42, Addr: "198.51.100.7:40000", Inbound: true, Conntime: now.Add(-10 * time.Minute).Unix(),
+		Subver:         "/Sequentia Core:25.2.4(emissio-" + code + ")/",
+		StartingHeight: 276958, SyncedHeaders: -1, SyncedBlocks: -1,
+		ServicesNames: []string{"WITNESS", "NETWORK_LIMITED"},
+		BytesRecv:     800, BytesSent: 500, BytesRecvPerMsg: map[string]int64{"getheaders": 80, "sendcmpct": 33},
+	}
+}
+
+func peerJSON(t *testing.T, peers ...peer) string {
+	t.Helper()
+	b, err := json.Marshal(peers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+var poorPeers = []struct {
+	name, reason string
+	change       func(*peer)
+}{
+	{"handshake only", "getheaders", func(p *peer) {
+		p.BytesRecvPerMsg = map[string]int64{"version": 128, "verack": 24, "ping": 32, "pong": 32}
+	}},
+	{"only getheaders", "handshake", func(p *peer) { delete(p.BytesRecvPerMsg, "sendcmpct") }},
+	{"no bytes received", "traffic", func(p *peer) { p.BytesRecv = 0 }},
+	{"no bytes sent", "traffic", func(p *peer) { p.BytesSent = 0 }},
+	{"old fork", "265499", func(p *peer) { p.StartingHeight = 265499 }},
+	{"no witness", "WITNESS", func(p *peer) { p.ServicesNames = []string{"NETWORK"} }},
+	{"no network", "NETWORK", func(p *peer) { p.ServicesNames = []string{"WITNESS"} }},
+}
+
+func nodeTestApp(t *testing.T) (*App, *User, string) {
+	t.Helper()
 	sum := strings.Repeat("c3", 32)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(sum + "  sequentia-core-25.2.4-linux-x86_64.tar.gz\n" + strings.Repeat("d4", 32) + "  sequentia-core-25.2.4-win64-setup.exe\n"))
 	}))
-	defer site.Close()
+	t.Cleanup(site.Close)
 	app, _, _ := newTestServer(t)
 	app.cfg.SumsURL = site.URL
 	app.cfg.NodeDatadir = t.TempDir()
-	cases := []struct {
+	user := &User{ClaimCode: "0123456789"}
+	id, err := createUser(app.db, "peer@example.com", "x", user.ClaimCode, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.ID = id
+	return app, user, sum
+}
+
+func TestReleaseCheck(t *testing.T) {
+	app, user, sum := nodeTestApp(t)
+	for _, c := range []struct {
 		peers, notes string
 		v            verdict
 		want         string
 	}{
-		{`[{"addr":"1.2.3.4:5","subver":"/Sequentia Core:25.2.4(emissio-0123456789)/"}]`, "sha256: " + sum, vPass, "runs it: /Sequentia Core:25.2.4(emissio-0123456789)/ (OK)"},
 		{`[{"addr":"1.2.3.4:5","subver":"/Sequentia Core:25.2.3(emissio-0123456789)/"}]`, sum, vFail, "not release 25.2.4"},
+		{`[{"addr":"1.2.3.4:5","subver":"/Sequentia Core:25.2.4.1(emissio-0123456789)/"}]`, sum, vFail, "not release 25.2.4"},
 		{`[]`, sum, vWait, "no connected node announces emissio-0123456789"},
 		{`[]`, strings.Repeat("ee", 32), vFail, "no checksum in the notes matches"},
-	}
-	for i, c := range cases {
+	} {
 		app.cfg.NodeCLI = fakeCLI(t, c.peers)
-		got := app.releaseCheck(c.notes, code)
+		got := app.releaseCheck(c.notes, user)
 		if got.Verdict != c.v || !strings.Contains(got.Note, c.want) {
-			t.Errorf("case %d: (%d) %q", i, got.Verdict, got.Note)
+			t.Errorf("want %q, got %+v", c.want, got)
 		}
 	}
+}
+
+func TestNodeProofsRejectPoorPeers(t *testing.T) {
+	app, user, sum := nodeTestApp(t)
+	for _, c := range poorPeers {
+		t.Run(c.name, func(t *testing.T) {
+			p := follower(user.ClaimCode, time.Now())
+			c.change(&p)
+			for _, kind := range []string{"install-release", "build-from-source"} {
+				if kind == "build-from-source" {
+					p.Subver = "/Emissio-" + user.ClaimCode + ":25.2.4/"
+				}
+				app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, p))
+				got := app.evidenceCheck(kind, "", sum, user)
+				if got.Verdict != vWait || !strings.Contains(got.Note, c.reason) {
+					t.Errorf("%s: %+v", kind, got)
+				}
+				app.recordSightings()
+			}
+		})
+	}
+	p := follower(user.ClaimCode, time.Now())
+	p.Subver = "/Emissio-" + user.ClaimCode + ":25.2.4(emissio-9876543210)/"
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, p))
+	for _, kind := range []string{"install-release", "build-from-source"} {
+		if got := app.evidenceCheck(kind, "", sum, user); got.Verdict != vFail || !got.Firm {
+			t.Errorf("%s multi-code: %+v", kind, got)
+		}
+	}
+	app.recordSightings()
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, follower(user.ClaimCode, time.Now())))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(app.cfg.NodeCLI), "tip"), []byte("unknown"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"install-release", "build-from-source"} {
+		if got := app.evidenceCheck(kind, "", sum, user); got.Verdict != vReview || !got.Transient {
+			t.Errorf("%s unreadable height: %+v", kind, got)
+		}
+	}
+	app.recordSightings()
+	var n int
+	if err := app.db.QueryRow(`SELECT (SELECT count(*) FROM peer_sightings) +
+		(SELECT count(*) FROM peer_observations) + (SELECT count(*) FROM seq_node_hosts)`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unqualified peers left %d records: %v", n, err)
+	}
+	if got := app.evidenceCheck("run-node", "", "", user); got.Verdict != vWait {
+		t.Errorf("uptime: %+v", got)
+	}
+}
+
+func TestSustainedNodeProofs(t *testing.T) {
+	app, user, sum := nodeTestApp(t)
+	at := time.Unix(1_800_000_000, 0)
+	oldClock := clock
+	clock = func() time.Time { return at }
+	t.Cleanup(func() { clock = oldClock })
+	p := follower(user.ClaimCode, at)
+	check := func(kind, notes string, u *User, want verdict, reason string) {
+		t.Helper()
+		app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, p))
+		got := app.evidenceCheck(kind, "", notes, u)
+		if got.Verdict != want || got.Transient || !strings.Contains(got.Note, reason) {
+			t.Fatalf("%s: got %+v, want %d containing %q", kind, got, want, reason)
+		}
+	}
+	check("build-from-source", "  ", user, vFail, "operating system")
+	check("build-from-source", "Debian 12", user, vFail, "client name")
+	app.recordSightings()
+	var host string
+	if err := app.db.QueryRow("SELECT host FROM peer_sightings WHERE code = ?", user.ClaimCode).Scan(&host); err != nil || host != "198.51.100.7" {
+		t.Fatalf("sighting host %q: %v", host, err)
+	}
+	p.BytesRecv++
+	check("install-release", sum, user, vWait, "two observations")
+	var polls, last int64
+	if err := app.db.QueryRow("SELECT polls, last_bytes_recv FROM peer_observations").Scan(&polls, &last); err != nil || polls != 1 || last != 800 {
+		t.Fatalf("same second: %d polls, %d bytes: %v", polls, last, err)
+	}
+	at = at.Add(time.Second)
+	check("install-release", "sha256: "+sum, user, vPass, "seen as synced peer")
+	// A reconnect, even with a reused peer ID, needs its own observations.
+	p.Conntime = at.Add(-9 * time.Minute).Unix()
+	p.Subver = "/Emissio-" + user.ClaimCode + ":25.2.4/"
+	check("build-from-source", "Debian 12", user, vWait, "9m0s")
+	at = at.Add(time.Minute)
+	check("build-from-source", "Debian 12", user, vWait, "live traffic")
+	at = at.Add(time.Second)
+	p.BytesSent++
+	check("build-from-source", "Debian 12", user, vReview, "peer checks passed, awaiting manual review of build notes")
+	p.ID++
+	check("build-from-source", "Debian 12", user, vWait, "two observations")
+
+	other := &User{ClaimCode: "9876543210"}
+	id, err := createUser(app.db, "other@example.com", "x", other.ClaimCode, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.ID = id
+	p = follower(other.ClaimCode, at)
+	p.Addr = "198.51.100.7:50000"
+	check("install-release", sum, other, vWait, "two observations")
+	at = at.Add(time.Second)
+	p.BytesSent++
+	check("install-release", sum, other, vReview, "already been used for another account")
 }
 
 // TestSubmitVerdicts drives the submission form: a pass is credited at once,
@@ -422,7 +581,7 @@ func TestSeedCatalogue(t *testing.T) {
 			t.Errorf("%s: reward %d outside 10..50", s.slug, s.reward)
 		}
 		total += s.reward
-		for _, hidden := range []string{"SeqDEX", "Ambra", "Lightning", "SeqLN", "Pignus", "Levo", "SeqPal", "decentralized", "the Bitcoin sidechain", "—", "SEQ chain"} {
+		for _, hidden := range []string{"SeqDEX", "Ambra", "Lightning", "SeqLN", "Pignus", "Levo", "SeqPal", "decentralized", "the Bitcoin sidechain", "\u2014", "\u2013", "SEQ chain"} {
 			if strings.Contains(s.body+s.title, hidden) {
 				t.Errorf("%s names %q", s.slug, hidden)
 			}

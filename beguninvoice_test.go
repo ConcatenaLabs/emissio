@@ -103,7 +103,7 @@ func TestPaidInvoiceReferenceRejectsAmbiguity(t *testing.T) {
 
 func TestPeerMaximumHeightsAndRestartWording(t *testing.T) {
 	now := time.Now()
-	p := btcPeer{Subver: "/emissio-abc/", Conntime: now.Add(-time.Hour).Unix(), FirstHeight: 100, BestHeaders: 100, BestBlocks: 100, Listed: 2}
+	p := btcPeer{Services: []string{"NETWORK", "WITNESS"}, Subver: "/emissio-abc/", Conntime: now.Add(-time.Hour).Unix(), FirstHeight: 100, BestHeaders: 100, BestBlocks: 100, Listed: 2}
 	// The collector does not retain first peer heights. Its maxima can pass
 	// after syncing on this connection; claiming first-listing sync is wrong.
 	if why, _ := btcPeerVerdict(p, "abc", now); why != "" {

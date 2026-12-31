@@ -63,6 +63,26 @@ CREATE TABLE IF NOT EXISTS peer_sightings (
 	seen_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS peer_sightings_code ON peer_sightings(code, seen_at);
+CREATE TABLE IF NOT EXISTS peer_observations (
+	code TEXT NOT NULL,
+	peer_id INTEGER NOT NULL,
+	conntime INTEGER NOT NULL,
+	host TEXT NOT NULL,
+	subver TEXT NOT NULL,
+	first_seen INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	polls INTEGER NOT NULL,
+	first_bytes_recv INTEGER NOT NULL,
+	last_bytes_recv INTEGER NOT NULL,
+	first_bytes_sent INTEGER NOT NULL,
+	last_bytes_sent INTEGER NOT NULL,
+	PRIMARY KEY (code, peer_id, conntime)
+);
+CREATE TABLE IF NOT EXISTS seq_node_hosts (
+	host TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id),
+	created_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS submissions_status ON submissions(status);
 CREATE TABLE IF NOT EXISTS competitions (
 	id INTEGER PRIMARY KEY,
@@ -161,6 +181,7 @@ func openDB(path string) (*sql.DB, error) {
 	// databases the column is already in CREATE TABLE and this errors, which
 	// is fine.
 	db.Exec("ALTER TABLE users ADD COLUMN referred_by INTEGER NOT NULL DEFAULT 0")
+	db.Exec("ALTER TABLE peer_sightings ADD COLUMN host TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE users ADD COLUMN reg_ip TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE verifications ADD COLUMN evidence TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE entries ADD COLUMN check_note TEXT NOT NULL DEFAULT ''")

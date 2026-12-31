@@ -62,9 +62,9 @@ func TestRegtestOwnBitcoinNode(t *testing.T) {
 		return &User{ID: id, ClaimCode: code}
 	}
 	user, second, faker := mk("own@example.com", "0123456789"), mk("second@example.com", "9876543210"), mk("fake@example.com", "1111111111")
-	quiet, conn := sharedQuiet, btcMinConn
-	sharedQuiet, btcMinConn = 8*time.Second, 30*time.Second
-	defer func() { sharedQuiet, btcMinConn = quiet, conn }()
+	quiet, conn, seqConn := sharedQuiet, btcMinConn, seqMinConn
+	sharedQuiet, btcMinConn, seqMinConn = 8*time.Second, 30*time.Second, time.Second
+	defer func() { sharedQuiet, btcMinConn, seqMinConn = quiet, conn, seqConn }()
 	// Two successive lists, as the timer writes them a minute apart.
 	lists := func() {
 		sh(env["BTC_PEERS_CMD"])
@@ -83,18 +83,18 @@ func TestRegtestOwnBitcoinNode(t *testing.T) {
 	// The tester's nodes start; its Sequentia node on the default, the
 	// shared endpoint. The Bitcoin node is first seen too briefly.
 	sh(env["TESTER_SHARED"])
-	check(user, "the check wants one connection of", vFail)
+	check(user, "the check wants one connection of", vWait)
 	time.Sleep(btcMinConn)
-	check(user, "still checks its anchors there", vFail)
+	check(user, "still checks its anchors there", vWait)
 	// The same node on its own Bitcoin node; the shared endpoint's record of
 	// the address is still fresh, then goes quiet.
 	sh(env["TESTER_OWN"])
-	check(user, "still checks its anchors there", vFail)
+	check(user, "still checks its anchors there", vWait)
 	time.Sleep(sharedQuiet + 2*time.Second)
 	check(user, "(OK)", vPass)
 	// The endpoint restarted: its record is younger than the quiet interval.
 	sh(env["PROXY_RESTART"])
-	check(user, "submit again in 1 minute", vFail)
+	check(user, "cannot yet show", vWait)
 	// Restarted with no room, and called: the record may have missed a call.
 	sh(env["PROXY_FULL"])
 	check(user, "may have missed a call from that address", vReview)
@@ -104,7 +104,8 @@ func TestRegtestOwnBitcoinNode(t *testing.T) {
 	// A program that only completes the handshake, announcing a code.
 	sh(env["FAKE_PEER"])
 	time.Sleep(btcMinConn)
-	check(faker, "does not count it as synced: on this connection it knows its headers to -1 and its blocks to -1", vFail)
+	// The peer can lack the required services or have no synced heights.
+	check(faker, "your Bitcoin node", vWait)
 	// A second account from the address that vouched for the first.
 	sh(env["SECOND"])
 	time.Sleep(btcMinConn)
