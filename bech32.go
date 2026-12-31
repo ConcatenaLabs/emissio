@@ -48,7 +48,11 @@ func bech32HRPExpand(hrp string) []int {
 // bech32Decode returns the HRP, the 5-bit data values (without checksum) and
 // the checksum constant that verified (bech32 or bech32m).
 func bech32Decode(addr string) (string, []int, int, error) {
-	if len(addr) < 8 || len(addr) > 90 {
+	return bech32DecodeLimit(addr, 90)
+}
+
+func bech32DecodeLimit(addr string, limit int) (string, []int, int, error) {
+	if len(addr) < 8 || len(addr) > limit {
 		return "", nil, 0, errors.New("invalid length")
 	}
 	lower := strings.ToLower(addr)

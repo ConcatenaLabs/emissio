@@ -11,50 +11,90 @@ import (
 	"testing"
 )
 
-// seqInvoice builds a Sequentia testnet invoice for amount (the prefix's
-// amount part) whose `a` field names asset. Signature and checksum are
-// filler: Emissio reads the fields, the node checks the rest.
-func seqInvoice(amount, asset string) string {
-	var groups []int
-	acc, bits := 0, 0
-	for i := 0; i < len(asset); i += 2 {
-		var b int
-		for _, c := range asset[i : i+2] {
-			b = b<<4 | strings.IndexRune("0123456789abcdef", c)
+// Signed test invoices share a payment hash and signer. Only namedInvoice
+// has an explicit payee tag. goldInvoice also carries the asset tag.
+const (
+	invoiceNode  = "03d20cee159f1cf67a4bd72d749ef776377e635cc4cd431e3ba849b92adf961254"
+	btcInvoice   = "lntb100u1pzry9x8pp5alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alhsdqv2pshjmt9de6qqfpv29d7tmyg464zvhkmtu6ep8gqvs6zxw9dzmv0v2kmht7kkp8k8v9rcu4mm993p567tnhexamcvk0u8vld6zm03wvfksrj8jjecrgpwcj2j6"
+	namedInvoice = "lntb50u1pzry9x8pp5alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alhsdqv2pshjmt9de6qnp4q0fqems4nuw0v7jt6ukhf8hhwcmhuc6ucnx5x83m4pymj2kljcf9ggszkydnz7hk2fgj96nzzjnt067w6e0k7d8jd8wcu7yk0hxjxygasvg5rlmhzj54ylnwxjrvlu32hq6wfarzzyy5gl0kjdlurtcsjzlgq47ev9u"
+	goldInvoice  = "lntsqt2m1pzry9x8pp5alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alh7lml0alhsdqv2pshjmt9de6qap54w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w46h2at4w4s90alerg877mnkrejtuwrxecpxefar55ntantcjfkyv6ahmdlc349q6t5dwynes6frql98cvmjlr39egpjwul93g7eykrteylm7uzumcqqrfmvn"
+)
+
+func TestInvoiceFields(t *testing.T) {
+	for name, inv := range map[string]string{"btc": btcInvoice, "named": namedInvoice, "asset": goldInvoice} {
+		t.Run(name, func(t *testing.T) {
+			if hash, err := invoicePaymentHash(inv); err != nil || hash != strings.Repeat("ef", 32) {
+				t.Fatalf("payment hash %q, %v", hash, err)
+			}
+			if pub, err := invoicePayeePubkey(strings.ToUpper(inv)); err != nil || pub != invoiceNode {
+				t.Fatalf("payee %q, %v", pub, err)
+			}
+		})
+	}
+}
+
+// Recompute the checksum when testing changes to a signed invoice.
+func invoiceData(t *testing.T, inv string) []int {
+	t.Helper()
+	_, data, _, err := bech32DecodeLimit(inv, maxInvoiceLength)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestInvalidInvoiceFields(t *testing.T) {
+	data := invoiceData(t, btcInvoice)
+	bad := func(change func([]int)) string {
+		d := append([]int(nil), data...)
+		change(d)
+		return bech32Encode("lntb100u", d, bech32Const)
+	}
+	for _, inv := range []string{
+		"lntb1", btcInvoice + "q", strings.Repeat("q", maxInvoiceLength+1),
+		bech32Encode("lntb100u", data[:110], bech32Const),
+		bad(func(d []int) { d[8] = 31 }),
+		bad(func(d []int) { clear(d[len(d)-104:]) }),
+		bad(func(d []int) { d[len(d)-1] = 4 }),
+		bech32Encode("lntb49u", invoiceData(t, namedInvoice), bech32Const),
+	} {
+		if _, err := invoicePayeePubkey(inv); err == nil {
+			t.Errorf("accepted invalid payee or signature in %q", short(inv))
 		}
-		acc = acc<<8 | b
-		bits += 8
-		for bits >= 5 {
-			bits -= 5
-			groups = append(groups, (acc>>bits)&31)
+	}
+	for _, inv := range []string{
+		bad(func(d []int) { d[7] = 2 }),   // missing hash
+		bad(func(d []int) { d[9]-- }),     // wrong length
+		bad(func(d []int) { d[61] |= 1 }), // nonzero padding
+		bech32Encode("lntb100u", append(append([]int(nil), data[:62]...), data[7:]...), bech32Const),
+	} {
+		if _, err := invoicePaymentHash(inv); err == nil {
+			t.Error("accepted missing, invalid or duplicate payment hash")
 		}
 	}
-	if bits > 0 {
-		groups = append(groups, (acc<<(5-bits))&31)
+}
+
+func TestInvoiceNodesConfig(t *testing.T) {
+	t.Setenv("EMISSIO_INVOICE_NODES", " "+strings.ToUpper(invoiceNode)+" , "+linkPub+" ")
+	if got := loadConfig().InvoiceNodes; len(got) != 2 || got[0] != invoiceNode || got[1] != linkPub {
+		t.Fatalf("invoice nodes %v", got)
 	}
-	vals := make([]int, 7) // timestamp
-	vals = append(vals, 1, 1, 20)
-	vals = append(vals, make([]int, 52)...) // payment hash
-	vals = append(vals, 29, len(groups)>>5, len(groups)&31)
-	vals = append(vals, groups...)
-	vals = append(vals, make([]int, 104+6)...)
-	var b strings.Builder
-	b.WriteString("lntsqt" + amount + "1")
-	for _, v := range vals {
-		b.WriteByte(bech32Charset[v])
+	for _, raw := range []string{"abc", linkPub + ",bogus", "04" + linkPub[2:], "02" + strings.Repeat("ff", 32)} {
+		if _, err := parseInvoiceNodes(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
 	}
-	return b.String()
 }
 
 func TestInvoiceAsset(t *testing.T) {
-	asset := strings.Repeat("2a51", 16)
-	if got, err := invoiceAsset(seqInvoice("100u", asset)); err != nil || got != asset {
+	asset := strings.Repeat("ab", 32)
+	if got, err := invoiceAsset(goldInvoice); err != nil || got != asset {
 		t.Fatalf("sequentia invoice: %q %v", got, err)
 	}
-	if got, err := invoiceAsset("lntb100u1pjxyzacd"); err != nil || got != "btc" {
+	if got, err := invoiceAsset(btcInvoice); err != nil || got != "btc" {
 		t.Fatalf("bitcoin invoice: %q %v", got, err)
 	}
-	noAsset := "lntsqt100u1" + strings.Repeat("q", 7+104+6)
+	noAsset := bech32Encode("lntsqt100u", invoiceData(t, btcInvoice), bech32Const)
 	if _, err := invoiceAsset(noAsset); err == nil {
 		t.Fatal("a Sequentia invoice without an asset is read")
 	}
@@ -120,7 +160,7 @@ func TestInvoiceRefusal(t *testing.T) {
 
 // An invoice in a Sequentia asset: Emissio pays it, the receiving wallet
 // takes it later, and the follower brings the payment's state up to date,
-// which opens the task.
+// which opens the return step.
 func TestInvoicePaidLater(t *testing.T) {
 	app, srv, client := newTestServer(t)
 	everyAccountMayDrawOnWallets(t, app) // Emissio's wallets pay a verified account with an approved link
@@ -147,22 +187,84 @@ func TestInvoicePaidLater(t *testing.T) {
 		v.Set("csrf", csrf)
 		return from(t, client, "10.9.9.8", srv.URL+path, v)
 	}
-	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qx?lightning=" + seqInvoice("3m", gold)}}); !strings.Contains(m, "in GOLD of up to 0.002 GOLD") {
+	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qlinked?lightning=" + bech32Encode("lntsqt3m", invoiceData(t, goldInvoice), bech32Const)}}); !strings.Contains(m, "in GOLD of up to 0.002 GOLD") {
 		t.Fatalf("0.003 GOLD: %q", m)
 	}
-	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qx?lightning=" + seqInvoice("1m", gold)}}); !strings.Contains(m, "on its way") {
-		t.Fatalf("0.001 GOLD: %q", m)
+	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qlinked?lightning=" + goldInvoice}}); !strings.Contains(m, "on its way") {
+		t.Fatalf("0.002 GOLD: %q", m)
 	}
-	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qx?lightning=" + seqInvoice("1m", gold)}}); !strings.Contains(m, "already paying that invoice") || strings.Contains(m, "{") {
+	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"code": {"bitcoin:tb1qlinked?lightning=" + goldInvoice}}); !strings.Contains(m, invoiceUsed) || strings.Contains(m, "{") {
 		t.Fatalf("the same invoice again: %q", m)
 	}
 	if m := post("/tasks/web-wallet-invoice/submit", url.Values{}); !strings.Contains(m, "is paying, not yet paid") || !strings.Contains(m, "Not there yet") {
 		t.Fatalf("submit while paying: %q", m)
 	}
-	b, _ := json.Marshal(map[string]any{strings.Repeat("ef", 32): map[string]string{"state": "paid"}})
+	if page := get(t, client, srv.URL+"/tasks/web-wallet-invoice"); !strings.Contains(page, "Now keep your web wallet open") || strings.Contains(page, "data-emissio-code") {
+		t.Fatal("paying invoice shows a return code or no payment instructions")
+	}
+	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"renew": {"1"}}); !strings.Contains(m, "has not paid") {
+		t.Fatalf("early renewal: %q", m)
+	}
+	b, _ := json.Marshal(map[string]any{strings.Repeat("EF", 32): map[string]string{"state": "paid"}})
 	os.WriteFile(filepath.Join(dir, "payments.json"), b, 0o600)
 	app.followArca()
+	app.followInvoices()
+	codes := app.codesOf(1, "invoice", 0)
+	if len(codes) != 1 || codes[0].Ark != "" {
+		t.Fatalf("asset return codes %v", codes)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bitcoin-calls.log")); !os.IsNotExist(err) {
+		t.Fatal("unexpected Bitcoin call for asset invoice")
+	}
+	if page := get(t, client, srv.URL+"/tasks/web-wallet-invoice"); !strings.Contains(page, "data-emissio-code") || strings.Contains(page, "Submit evidence") {
+		t.Fatal("paid invoice must wait for the return")
+	}
+	user := &User{ID: 1}
+	if got := app.arcaCheck("arca-invoice", user); got.Verdict != vWait {
+		t.Fatalf("before return: %+v", got)
+	}
+	for _, tc := range []struct {
+		asset string
+		atoms int64
+		want  verdict
+	}{
+		{"wrong", 200000, vFail}, {gold, 0, vFail}, {gold, 200001, vFail},
+		{gold, 200000 - 40001, vFail}, {gold, 200000, vPass},
+		{gold, 200000 - 40000, vPass},
+	} {
+		if _, err := app.db.Exec("UPDATE arca_codes SET paid_at=?, paid_asset=?, paid_atoms=? WHERE id=?", now(), tc.asset, tc.atoms, codes[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := app.arcaCheck("arca-invoice", user); got.Verdict != tc.want {
+			t.Errorf("return %+v: %+v", tc, got)
+		}
+	}
 	if m := post("/tasks/web-wallet-invoice/submit", url.Values{}); !strings.Contains(m, "Checked and credited") {
-		t.Fatalf("submit once paid: %q", m)
+		t.Fatalf("submit after return: %q", m)
+	}
+}
+
+func TestAssetInvoiceReturnLimits(t *testing.T) {
+	for _, tc := range []struct {
+		sent, allowance int64
+	}{
+		{10000, 2000},
+		{1000000, 100000},
+	} {
+		r := newBegunRig(t)
+		r.addSend("invoice", "inv", testnetUSDXAsset, tc.sent, "paid", "", now())
+		code := r.addCode("invoice", randHex(32), randHex(32))
+		minReturn := tc.sent - tc.allowance
+		for returned, want := range map[int64]verdict{minReturn: vPass, minReturn - 1: vFail, 1: vFail} {
+			if _, err := r.app.db.Exec("UPDATE arca_codes SET paid_at=?, paid_asset=?, paid_atoms=? WHERE id=?", now(), testnetUSDXAsset, returned, code.ID); err != nil {
+				t.Fatal(err)
+			}
+			got := r.app.arcaCheck("arca-invoice", &User{ID: 1})
+			if got.Verdict != want {
+				t.Errorf("returned %d of %d: %+v, want %v", returned, tc.sent, got, want)
+			} else if want == vFail && !strings.Contains(got.Note, amountText(tc.allowance)) {
+				t.Errorf("missing allowance of %d atoms in %q", tc.allowance, got.Note)
+			}
+		}
 	}
 }

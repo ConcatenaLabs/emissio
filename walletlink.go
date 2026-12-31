@@ -66,9 +66,16 @@ func recoverSigner(msg, sigB64 string) ([]byte, error) {
 	if header < 27 || header > 34 {
 		return nil, errors.New("not a signature this site reads")
 	}
-	recid := (header - 27) & 3
-	r := new(big.Int).SetBytes(sig[1:33])
-	s := new(big.Int).SetBytes(sig[33:])
+	return recoverPubkey(signedMessageHash(msg), sig[1:], (header-27)&3)
+}
+
+// recoverPubkey takes a 32-byte digest, compact r and s, and a recovery ID.
+func recoverPubkey(digest, sig []byte, recid int) ([]byte, error) {
+	if len(digest) != 32 || len(sig) != 64 || recid < 0 || recid > 3 {
+		return nil, errors.New("invalid compact signature")
+	}
+	r := new(big.Int).SetBytes(sig[:32])
+	s := new(big.Int).SetBytes(sig[32:])
 	if r.Sign() == 0 || s.Sign() == 0 || r.Cmp(secpN) >= 0 || s.Cmp(secpN) >= 0 {
 		return nil, errors.New("not a valid signature")
 	}
@@ -86,7 +93,7 @@ func recoverSigner(msg, sigB64 string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("not a valid signature")
 	}
-	e := new(big.Int).SetBytes(signedMessageHash(msg))
+	e := new(big.Int).SetBytes(digest)
 	rInv := new(big.Int).ModInverse(r, secpN)
 	// Q = r^-1 (sR - eG)
 	sR := ptMul(s, R)

@@ -162,13 +162,11 @@ The check is automatic: the BTC part of the code is your account's alone.`,
 	{
 		slug: "web-wallet-invoice", title: "Get paid an invoice by Emissio", category: "Web wallet", surface: "webwallet", check: "arca-invoice",
 		reward: 20, cap: 1000, needsTxid: false, sort: 60, needs: []string{"link-web-wallet"},
-		body: `A receive code with an amount also carries an invoice, which wallets on the Bitcoin network can pay too. Let Emissio pay yours.
+		body: `Ask Emissio to pay an invoice from your linked web wallet, then send the payment back.
 
-- In the web wallet, open Receive, choose BTC or an asset, type an amount up to the most Emissio pays in it (shown below), wait a few seconds for the code to be drawn again with its invoice, and copy the whole code. An address, transparent or confidential, carries no invoice and does not work here.
-- Paste it below and ask Emissio to pay. Keep the web wallet open while it pays.
-- Submit the task once Emissio says it has paid.
-
-The check is automatic: Emissio's own record of the payment.`,
+- In Receive, choose BTC or a Sequentia asset and enter an amount within the limits below. Wait for the invoice to appear and copy the whole receive code.
+- Paste the code below and keep your wallet open until the payment arrives.
+- In Send, return what arrived in the same asset to Emissio's code below. A small allowance covers fees. Submit once Emissio sees the return.`,
 	},
 	{
 		slug: "web-wallet-swap", title: "Swap, then pay Emissio in what you got", category: "Web wallet", surface: "webwallet", check: "arca-swap",
@@ -552,6 +550,10 @@ func seedDB(db *sql.DB) {
 	// Replace only the obsolete default copy; preserve edited task text.
 	for _, t := range seedTasks {
 		switch t.slug {
+		case "web-wallet-invoice":
+			if _, err := db.Exec("UPDATE tasks SET body = ? WHERE slug = ? AND body = ?", t.body, t.slug, oldInvoiceBody); err != nil {
+				log.Fatalf("update invoice task: %v", err)
+			}
 		case "faucet-consolidate":
 			if _, err := db.Exec("UPDATE tasks SET title = ?, body = ? WHERE slug = ? AND title = ? AND body = ?",
 				t.title, t.body, t.slug, "Combine two faucet payments in one transaction", oldConsolidationBody); err != nil {
@@ -586,6 +588,14 @@ func seedDB(db *sql.DB) {
 }
 
 // Previous default copy, used only to migrate unedited tasks.
+const oldInvoiceBody = `A receive code with an amount also carries an invoice, which wallets on the Bitcoin network can pay too. Let Emissio pay yours.
+
+- In the web wallet, open Receive, choose BTC or an asset, type an amount up to the most Emissio pays in it (shown below), wait a few seconds for the code to be drawn again with its invoice, and copy the whole code. An address, transparent or confidential, carries no invoice and does not work here.
+- Paste it below and ask Emissio to pay. Keep the web wallet open while it pays.
+- Submit the task once Emissio says it has paid.
+
+The check is automatic: Emissio's own record of the payment.`
+
 const oldConsolidationBody = `Claim tSEQ from the faucet twice, then spend both coins together.
 
 The faucet pays tSEQ from a covenant that allows one payment at a time and a fresh claim only after a wait of about nine minutes, shared by everyone who claims, so the second claim takes patience. If the faucet refuses a claim, it says why and when to try again: note anything about that message that is unclear.

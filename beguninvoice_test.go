@@ -12,6 +12,10 @@ import (
 // The test executable doubles as a read-only wallet, so these cases need
 // neither Python nor a shell nor a running wallet.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "--datadir" && os.Args[3] == "receive" {
+		fmt.Print(`{"request":"arca:01","details":{"owner":"test","owner_nonce":"nonce"}}`)
+		os.Exit(0)
+	}
 	if len(os.Args) == 5 && os.Args[1] == "--datadir" && os.Args[3] == "lightning" && os.Args[4] == "payments" {
 		raw, err := os.ReadFile(filepath.Join(os.Args[2], "payments.json"))
 		if err != nil {
@@ -32,6 +36,7 @@ func TestBegunInvoiceReconciliation(t *testing.T) {
 		{"malformed", `[`, "begun"},
 		{"refused", `{"error":{"message":"unreachable"}}`, "begun"},
 		{"pending", `{"` + hash + `":{"invoice":"invoice","asset":"asset","amount":"42","state":"paying"}}`, "begun"},
+		{"wrong hash", `{"` + strings.Repeat("b", 64) + `":{"invoice":"invoice","asset":"asset","amount":"42","state":"paid"}}`, "begun"},
 		{"wrong amount", `{"` + hash + `":{"invoice":"invoice","asset":"asset","amount":"43","state":"paid"}}`, "begun"},
 		{"wrong destination", `{"` + hash + `":{"invoice":"another","asset":"asset","amount":"42","state":"paid"}}`, "begun"},
 	} {
@@ -46,7 +51,7 @@ func TestBegunInvoiceReconciliation(t *testing.T) {
 				t.Fatal(err)
 			}
 			id, _ := r.LastInsertId()
-			if err := app.beginInvoicePayment(&paySlot{id: id}, "invoice", "asset", 42); err != nil {
+			if err := app.beginInvoicePayment(&paySlot{id: id}, "invoice", hash, "asset", 42); err != nil {
 				t.Fatal(err)
 			}
 			app.cfg.ArcaBin, err = os.Executable()
@@ -68,8 +73,12 @@ func TestBegunInvoiceReconciliation(t *testing.T) {
 			if state != tc.want {
 				t.Fatalf("state %s, want %s", state, tc.want)
 			}
-			if state == "paid" && ref != hash {
+			if ref != hash {
 				t.Fatalf("ref %q", ref)
+			}
+			codes := app.codesOf(uid, "invoice", 0)
+			if (state == "paid" && len(codes) != 1) || (state != "paid" && len(codes) != 0) {
+				t.Fatalf("state %s, return codes %d", state, len(codes))
 			}
 			var count int
 			app.db.QueryRow(`SELECT count(*) FROM arca_sends`).Scan(&count)

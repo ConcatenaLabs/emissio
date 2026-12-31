@@ -105,7 +105,7 @@ var checkKinds = []struct{ Key, Desc string }{
 	{"arca-pay-code", "The account's own Emissio receive code received a payment"},
 	{"arca-pay-btc", "BTC reached the Bitcoin ark address of the account's own Emissio receive code"},
 	{"arca-roundtrip", "Emissio paid the account's receive code, and exactly that came back to Emissio's code"},
-	{"arca-invoice", "Emissio paid an invoice of the account's wallet"},
+	{"arca-invoice", "Emissio paid a linked wallet invoice and received the return"},
 	{"arca-swap", "The account's code received an asset other than tSEQ with its proof decimals. Faucet assets require a swap in the coin's history."},
 	{"arca-name", "Emissio paid the wallet holding a payment name the account gave, and exactly that came back to Emissio's code"},
 	{"bridge-in", "Proof decimals, spending a Compages delivery for the deposit named in the notes"},
