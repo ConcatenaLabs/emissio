@@ -15,7 +15,7 @@
 <div class="hero-grid u-margin-top-1-4rem">
   <div>
     <div class="balance-figure">{{seq .Data.Balance}} <small>SEQ</small></div>
-    <p class="muted small">Paid at mainnet launch to the address below.</p>
+    <p class="muted small">Allocated at mainnet launch to the address below under the <a href="{{base}}/rules">program rules</a> (6-month cliff, 24-month linear vesting, 12-month post-vest staking-only period).</p>
     {{if .Data.Held}}
     <div class="flash err u-margin-0-8rem-0-0">Not payable while held: payout runs leave held accounts out until a reviewer releases the hold.{{if not .Data.Verified}} An account also needs one verified social account for the launch payout, and a held account cannot request one until released.{{end}}</div>
     {{else if .Data.Verified}}
