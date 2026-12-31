@@ -25,17 +25,22 @@ func (a *App) beginSendPayment(slot *paySlot, target, asset string, atoms int64)
 	return nil
 }
 
-var errInvoiceUsed = errors.New("That invoice was already used. If Emissio is already paying that invoice, keep your wallet open. For a new payment, make a new receive code in your linked web wallet.")
+const invoiceUsed = "Emissio has already seen that invoice or payment hash. Make a new receive code in your linked web wallet."
 
-const usedInvoice = `EXISTS (SELECT 1 FROM arca_sends
-	WHERE purpose='invoice' AND target=? COLLATE NOCASE AND state!='reserved')`
+var errInvoiceUsed = errors.New(invoiceUsed)
 
-func (a *App) beginInvoicePayment(slot *paySlot, invoice, asset string, atoms int64) error {
+// Even a released attempt blocks replay. Wallet history cannot distinguish
+// two attempts to pay the same invoice.
+const invoiceReplay = `SELECT 1 FROM arca_sends WHERE state != 'reserved'
+	AND ((purpose = 'invoice' AND target = ? COLLATE NOCASE) OR ref = ? COLLATE NOCASE)`
+
+func (a *App) beginInvoicePayment(slot *paySlot, invoice, hash, asset string, atoms int64) error {
 	invoice = strings.ToLower(strings.TrimSpace(invoice))
-	// Wallet history identifies an invoice, not a particular attempt.
-	r, err := a.db.Exec(`UPDATE arca_sends SET state='begun', target=?, asset=?, atoms=?, created_at=?
-		WHERE id=? AND purpose='invoice' AND state='reserved' AND NOT `+usedInvoice,
-		invoice, asset, atoms, now(), slot.id, invoice)
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	// Claim both identifiers across all accounts before the wallet can spend.
+	r, err := a.db.Exec(`UPDATE arca_sends SET state='begun', target=?, ref=?, asset=?, atoms=?, created_at=?
+		WHERE id=? AND purpose='invoice' AND state='reserved' AND NOT EXISTS (`+invoiceReplay+`)`,
+		invoice, hash, asset, atoms, now(), slot.id, invoice, hash)
 	if err != nil {
 		return err
 	}
@@ -168,8 +173,8 @@ func bitcoinInvoiceOutcome(moves []bitcoinMovement, invoice string, atoms int64)
 }
 
 type begunInvoice struct {
-	id, atoms     int64
-	target, asset string
+	id, uid, atoms int64
+	target, asset  string
 }
 
 const activeSend = `state NOT IN ('reserved','released','failed','returned','canceled','cancelled')`
@@ -190,13 +195,16 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 		// at write time in case a reviewer already reconciled the payment.
 		r, err := a.db.Exec(`UPDATE arca_sends SET state='paid',ref=?
 			WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
-			AND NOT EXISTS (`+invoiceClaim+`)`,
-			ref, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target, p.id)
+			AND (ref='' OR ref=? COLLATE NOCASE) AND NOT EXISTS (`+invoiceClaim+`)`,
+			ref, p.id, p.target, p.asset, p.atoms, ref, p.id, ref, p.target, p.id)
 		if err != nil {
 			log.Printf("arca: reconcile invoice payment %d: %v", p.id, err)
 			return
 		}
-		if n, err := r.RowsAffected(); err != nil || n != 0 {
+		if n, err := r.RowsAffected(); err != nil {
+			return
+		} else if n == 1 {
+			a.ensureInvoiceCode(p.uid)
 			return
 		}
 	}
@@ -205,7 +213,7 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 	}
 	_, err := a.db.Exec(`UPDATE arca_sends SET state='released'
 		WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
-		AND EXISTS (`+invoiceClaim+`)`, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target, p.id)
+		AND (ref='' OR ref=? COLLATE NOCASE) AND EXISTS (`+invoiceClaim+`)`, p.id, p.target, p.asset, p.atoms, ref, p.id, ref, p.target, p.id)
 	if err != nil {
 		log.Printf("arca: release duplicate invoice %d: %v", p.id, err)
 	}
@@ -234,7 +242,7 @@ func (a *App) reconcileBegunRows(minAge int64) {
 // Read each wallet history at most once per pass, after closing the query
 // on the single database connection. Sends have no snapshots after restart.
 func (a *App) reconcileInvoices(id, minAge int64, releaseClaimed bool) {
-	rows, err := a.db.Query(`SELECT id,target,asset,atoms FROM arca_sends
+	rows, err := a.db.Query(`SELECT id,user_id,target,asset,atoms FROM arca_sends
 		WHERE state='begun' AND purpose='invoice' AND target!='' AND asset!='' AND atoms>0
 		AND (?=0 OR id=?) AND (?=0 OR created_at<=?) ORDER BY id`, id, id, minAge, now()-minAge)
 	if err != nil {
@@ -243,7 +251,7 @@ func (a *App) reconcileInvoices(id, minAge int64, releaseClaimed bool) {
 	var btc, assets []begunInvoice
 	for rows.Next() {
 		var p begunInvoice
-		if rows.Scan(&p.id, &p.target, &p.asset, &p.atoms) != nil {
+		if rows.Scan(&p.id, &p.uid, &p.target, &p.asset, &p.atoms) != nil {
 			rows.Close()
 			return
 		}

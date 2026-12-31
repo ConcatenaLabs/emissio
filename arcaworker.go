@@ -223,22 +223,18 @@ func (a *App) queuePayment(w http.ResponseWriter, r *http.Request, back string, 
 }
 func (a *App) pendingArca(uid int64, purpose, target string, w http.ResponseWriter, r *http.Request, back string) bool {
 	var state, result, why string
-	target = strings.TrimSpace(target)
-	if purpose == "invoice" {
-		target = strings.ToLower(target)
-	}
+	// Completed invoice jobs store full receive codes. Check the invoice
+	// and hash in arca_sends instead of matching the surrounding code.
 	err := a.db.QueryRow(`SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=?
-		AND (state IN ('queued','running') OR ((target=? OR (purpose='invoice' AND target=? COLLATE NOCASE))
-		AND kind NOT IN ('new_code','pay_lnaddr') AND (state!='failed' OR EXISTS(
+		AND (state IN ('queued','running') OR (target=?
+		AND kind NOT IN ('new_code','pay_lnaddr','pay_invoice') AND (state!='failed' OR EXISTS(
 			SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state NOT IN ('reserved','released')))))
-		ORDER BY id DESC LIMIT 1`, uid, purpose, target, target).Scan(&state, &result, &why)
+		ORDER BY id DESC LIMIT 1`, uid, purpose, strings.TrimSpace(target)).Scan(&state, &result, &why)
 	if err != nil {
 		return false
 	}
 	if state == "queued" || state == "running" {
 		result = arcaPending
-	} else if purpose == "invoice" {
-		result, why = "", errInvoiceUsed.Error()
 	}
 	a.redirect(w, r, back, result, why)
 	return true

@@ -12,7 +12,10 @@ package main
 // that asset and not as a count of its smallest units.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,49 +63,101 @@ func invoiceAsset(inv string) (string, error) {
 	if !sequentiaNetworks[strings.ToLower(m[1])] {
 		return "btc", nil
 	}
-	s := strings.ToLower(strings.TrimSpace(inv))
-	data := s[strings.LastIndexByte(s, '1')+1:]
-	vals := make([]int, 0, len(data))
-	for _, ch := range data {
-		v := strings.IndexRune(bech32Charset, ch)
-		if v < 0 {
-			return "", errors.New("not an invoice")
-		}
-		vals = append(vals, v)
+	_, _, field, err := invoiceField(inv, 29, 52)
+	if err != nil || len(field) != 32 {
+		return "", errors.New("a Sequentia invoice that names no valid asset")
 	}
-	// timestamp (7 groups), tagged fields (type, 2-group length, data),
-	// signature (104), checksum (6)
-	end := len(vals) - 104 - 6
-	for i := 7; i+3 <= end; {
-		typ, n := vals[i], vals[i+1]<<5|vals[i+2]
-		i += 3
-		if i+n > end {
-			break
-		}
-		if typ == 29 && n == 52 {
-			return groupsHex(vals[i:i+n], 32), nil
-		}
-		i += n
-	}
-	return "", errors.New("a Sequentia invoice that names no asset")
+	return hex.EncodeToString(field), nil
 }
 
-// groupsHex packs five-bit groups into n bytes, as hex.
-func groupsHex(groups []int, n int) string {
-	var acc, bits int
-	out := make([]byte, 0, n)
-	for _, g := range groups {
-		acc = (acc<<5 | g) & 0xffff
-		bits += 5
-		if bits >= 8 {
-			bits -= 8
-			out = append(out, byte(acc>>bits))
-			if len(out) == n {
-				break
+// BOLT11 extends bech32 beyond the address length limit. Bound the work
+// before decoding or hashing input supplied by the account.
+const maxInvoiceLength = 8192
+
+// invoiceField returns the HRP, data including the signature, and the
+// requested fixed-size field, or nil for an absent field.
+func invoiceField(inv string, tag, size int) (string, []int, []byte, error) {
+	inv = strings.TrimSpace(inv)
+	hrp, data, checksum, err := bech32DecodeLimit(inv, maxInvoiceLength)
+	if err != nil || checksum != bech32Const || !bolt11Re.MatchString(inv) || len(data) < 7+104 {
+		return "", nil, nil, errors.New("invalid invoice")
+	}
+	var field []byte
+	// Skip the timestamp and keep the signature outside the tag reader.
+	for tags := data[7 : len(data)-104]; len(tags) > 0; {
+		if len(tags) < 3 {
+			return "", nil, nil, errors.New("short invoice tag")
+		}
+		typ, n := tags[0], tags[1]<<5|tags[2]
+		tags = tags[3:]
+		if n > len(tags) {
+			return "", nil, nil, errors.New("short invoice field")
+		}
+		if typ == tag {
+			if field != nil || n != size {
+				return "", nil, nil, errors.New("invalid or duplicate invoice field")
+			}
+			field, err = convertBits(tags[:n], 5, 8, false)
+			if err != nil {
+				return "", nil, nil, err
 			}
 		}
+		tags = tags[n:]
 	}
-	return fmt.Sprintf("%x", out)
+	return hrp, data, field, nil
+}
+
+func invoicePaymentHash(inv string) (string, error) {
+	_, _, hash, err := invoiceField(inv, 1, 52)
+	if err != nil || len(hash) != 32 {
+		return "", errors.New("missing or invalid invoice payment hash")
+	}
+	return hex.EncodeToString(hash), nil
+}
+
+func invoicePayeePubkey(inv string) (string, error) {
+	hrp, data, named, err := invoiceField(inv, 19, 53)
+	if err != nil {
+		return "", err
+	}
+	end := len(data) - 104
+	sig, err := convertBits(data[end:], 5, 8, false)
+	if err != nil || len(sig) != 65 {
+		return "", errors.New("invalid invoice signature")
+	}
+	packed, err := convertBits(data[:end], 5, 8, true)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(append([]byte(hrp), packed...))
+	pub, err := recoverPubkey(digest[:], sig[:64], int(sig[64]))
+	if err != nil {
+		return "", err
+	}
+	// An explicit payee must also be the signer.
+	if named != nil && !bytes.Equal(named, pub) {
+		return "", errors.New("invoice signature does not match payee")
+	}
+	return hex.EncodeToString(pub), nil
+}
+
+func parseInvoiceNodes(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var nodes []string
+	for _, part := range strings.Split(raw, ",") {
+		key := strings.ToLower(strings.TrimSpace(part))
+		pub, err := hex.DecodeString(key)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := decompress(pub); err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, key)
+	}
+	return nodes, nil
 }
 
 // roundDown is the largest of 1, 2 or 5 times a power of ten not above v,

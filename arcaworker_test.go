@@ -44,7 +44,7 @@ func startTestArcaWorker(t *testing.T, a *App) context.CancelFunc {
 	return stop
 }
 func workerTarget() string {
-	b, _ := json.Marshal(requestDetails{Kind: "request", Operator: strings.Repeat("aa", 32), Owner: strings.Repeat("cc", 32), OwnerNonce: strings.Repeat("dd", 32), Until: 9999999999})
+	b, _ := json.Marshal(requestDetails{Kind: "request", Operator: strings.Repeat("aa", 32), Genesis: strings.Repeat("bb", 32), Owner: strings.Repeat("cc", 32), OwnerNonce: strings.Repeat("dd", 32), Until: 9999999999})
 	return "arca:" + hex.EncodeToString(b)
 }
 
@@ -67,7 +67,7 @@ func TestArcaWorkerSlowSyncHTTP(t *testing.T) {
 		get(t, client, srv.URL+"/tasks/"+slug)
 		code := workerTarget()
 		if slug == "web-wallet-invoice" {
-			code = "lntb100u1pjxyzacd"
+			code = "bitcoin:tb1qlinked?sequentia=" + workerTarget() + "&lightning=" + btcInvoice
 		}
 		m := from(t, client, "10.1.2.3", srv.URL+"/tasks/"+slug+"/wallet", url.Values{"csrf": {csrf}, "code": {code}})
 		if !strings.Contains(m, "queued") {
@@ -112,6 +112,12 @@ func TestArcaWorkerSlowSyncHTTP(t *testing.T) {
 	b.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE purpose='roundtrip'").Scan(&n)
 	if n != 0 {
 		t.Fatal("refused reservation retained")
+	}
+	if c := b.codeOf(1, "invoice"); c == nil || c.Ark == "" {
+		t.Fatal("queued invoice lost its receive code or Bitcoin return address")
+	}
+	if view := b.arcaViewFor(&User{ID: 1}, &Task{CheckKind: "arca-invoice"}); view.JobStatus != "" || view.Code == "" || view.Ready || view.InvoicePending {
+		t.Fatalf("paid invoice before return: %+v", view)
 	}
 	if b.codeOf(1, "code") == nil {
 		t.Fatal("queued receive not recovered")
@@ -389,5 +395,54 @@ func TestArcaWorkerCapsGrace(t *testing.T) {
 	a.caps.at = time.Now().Add(-31 * time.Minute)
 	if why := a.invoiceRefusal("asset", 1); !strings.Contains(why, "updating") {
 		t.Fatal(why)
+	}
+}
+
+func TestQueuedInvoiceRechecksLinkAndReplay(t *testing.T) {
+	a, srv, client := newTestServer(t)
+	everyAccountMayDrawOnWallets(t, a)
+	a.cfg.ArcaBin, _ = filepath.Abs("testdata/fake-arca.py")
+	a.cfg.ArcaDatadir = t.TempDir()
+	register(t, client, srv.URL, "queue@example.com")
+	other, err := createUser(a.db, "prior@example.com", "", "prior", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec("INSERT INTO wallet_links VALUES(1,'tb1qlinked','02ab',0)"); err != nil {
+		t.Fatal(err)
+	}
+	a.arcaWorker = &arcaWorker{wake: make(chan struct{}, 1)}
+	runner := &App{db: a.db, cfg: a.cfg, arcaContext: context.Background()}
+	csrf := csrfOf(t, client, srv.URL+"/account")
+	ask := func(want string) {
+		t.Helper()
+		m := from(t, client, "10.9.9.8", srv.URL+"/tasks/web-wallet-invoice/wallet", url.Values{"csrf": {csrf}, "code": {"bitcoin:tb1qlinked?lightning=" + btcInvoice}})
+		if !strings.Contains(m, want) {
+			t.Fatalf("got %q, want %q", m, want)
+		}
+	}
+	run := func(want string) {
+		t.Helper()
+		if !runner.runArcaJob() {
+			t.Fatal("no job")
+		}
+		var why string
+		if err := a.db.QueryRow("SELECT error FROM arca_jobs WHERE state='failed'").Scan(&why); err != nil || !strings.Contains(why, want) {
+			t.Fatalf("job refusal %q: %v", why, err)
+		}
+	}
+	ask("queued")
+	a.db.Exec("UPDATE wallet_links SET address='tb1qchanged'")
+	run("does not match")
+	a.db.Exec("UPDATE wallet_links SET address='tb1qlinked'")
+	ask("queued")
+	if _, err := a.db.Exec("INSERT INTO arca_sends(user_id,purpose,target,asset,atoms,state,ref,created_at) VALUES(?,'invoice',?,'btc',5000,'begun',?,?)", other, namedInvoice, strings.Repeat("EF", 32), now()); err != nil {
+		t.Fatal(err)
+	}
+	run(invoiceUsed)
+	ask(invoiceUsed)
+	var n int
+	if err := a.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE user_id=1").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("refused jobs left %d reservations: %v", n, err)
 	}
 }

@@ -96,8 +96,9 @@ type Config struct {
 	LnaddrDomain string
 	// The price feed and asset registry that value an invoice in a Sequentia
 	// asset (invoicelimit.go). Without both, Emissio pays BTC invoices only.
-	PricesURL   string
-	RegistryURL string
+	PricesURL    string
+	RegistryURL  string
+	InvoiceNodes []string // permitted invoice payees, empty allows any signer
 	// The wallets the link task offers to connect (connect.go), in order.
 	Connectors []string
 
@@ -223,6 +224,10 @@ func loadConfig() Config {
 		log.Fatalf("EMISSIO_CORE_COMPAT_RULES: %v", err)
 	}
 	cfg.CoreCompatRules = rules
+	cfg.InvoiceNodes, err = parseInvoiceNodes(os.Getenv("EMISSIO_INVOICE_NODES"))
+	if err != nil {
+		log.Fatalf("EMISSIO_INVOICE_NODES: %v", err)
+	}
 	return cfg
 }
 
