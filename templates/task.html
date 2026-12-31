@@ -59,7 +59,7 @@
           <p>In the wallet, open History, find the payment that arrived then, and send back what arrived in the same asset to this code.</p>
           <div class="kv u-word-break-break-all" data-emissio-code>{{.Code}}</div>
           {{if eq .Kind "arca-invoice"}}
-          <p class="small muted">Choose the same asset in Send. For BTC, use the Bitcoin part of this code. Fees may reduce the return by up to 20% or 1,000 sats, whichever is less. For a Sequentia asset, the allowance is 0.001.</p>
+          <p class="small muted">Choose the same asset in Send. For BTC, use the Bitcoin part of this code. Fees may reduce a return by the lesser of 20% and 1,000 sats (BTC) or 0.001 units (Sequentia assets).</p>
           {{else}}
           <p class="small muted">The amount is not shown here on purpose: only the wallet that received it knows it, and that is what the task proves. Every payment has a small fee, which comes out of what you hold: if the wallet says you can send a little less than what arrived, or Max fills in a little less, send that. Emissio accepts a return up to 0.001 short.</p>
           {{end}}

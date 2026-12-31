@@ -1507,11 +1507,15 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 			}
 			return wait("Emissio paid your BTC invoice. Now send back what arrived to Emissio's receive code below. Emissio checks every few minutes")
 		}
+		maxShort := int64(returnShortAtoms)
+		if kind == "arca-invoice" {
+			maxShort = min(maxShort, atoms/5)
+		}
 		var wrong *arcaCode
 		for _, c := range codes {
 			switch {
 			case c.PaidAt == 0:
-			case c.PaidAsset != asset || c.PaidAtoms <= 0 || c.PaidAtoms > atoms || atoms-c.PaidAtoms > returnShortAtoms:
+			case c.PaidAsset != asset || c.PaidAtoms <= 0 || c.PaidAtoms > atoms || atoms-c.PaidAtoms > maxShort:
 				if wrong == nil {
 					wrong = c
 				}
@@ -1523,7 +1527,7 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 		}
 		if wrong != nil {
 			return fail("Emissio's code received %s of %s, not what Emissio sent you (a return may fall short by up to %s, what a wallet keeps back for its transfer's fees)",
-				amountText(wrong.PaidAtoms), short(wrong.PaidAsset), amountText(returnShortAtoms))
+				amountText(wrong.PaidAtoms), short(wrong.PaidAsset), amountText(maxShort))
 		}
 		if kind == "arca-invoice" {
 			return wait("Emissio paid your invoice. Send back what arrived to Emissio's receive code below. Emissio checks every few minutes")

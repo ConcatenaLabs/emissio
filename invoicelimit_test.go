@@ -229,8 +229,8 @@ func TestInvoicePaidLater(t *testing.T) {
 		want  verdict
 	}{
 		{"wrong", 200000, vFail}, {gold, 0, vFail}, {gold, 200001, vFail},
-		{gold, 200000 - returnShortAtoms - 1, vFail}, {gold, 200000, vPass},
-		{gold, 200000 - returnShortAtoms, vPass},
+		{gold, 200000 - 40001, vFail}, {gold, 200000, vPass},
+		{gold, 200000 - 40000, vPass},
 	} {
 		if _, err := app.db.Exec("UPDATE arca_codes SET paid_at=?, paid_asset=?, paid_atoms=? WHERE id=?", now(), tc.asset, tc.atoms, codes[0].ID); err != nil {
 			t.Fatal(err)
@@ -241,5 +241,30 @@ func TestInvoicePaidLater(t *testing.T) {
 	}
 	if m := post("/tasks/web-wallet-invoice/submit", url.Values{}); !strings.Contains(m, "Checked and credited") {
 		t.Fatalf("submit after return: %q", m)
+	}
+}
+
+func TestAssetInvoiceReturnLimits(t *testing.T) {
+	for _, tc := range []struct {
+		sent, allowance int64
+	}{
+		{10000, 2000},
+		{1000000, 100000},
+	} {
+		r := newBegunRig(t)
+		r.addSend("invoice", "inv", testnetUSDXAsset, tc.sent, "paid", "", now())
+		code := r.addCode("invoice", randHex(32), randHex(32))
+		minReturn := tc.sent - tc.allowance
+		for returned, want := range map[int64]verdict{minReturn: vPass, minReturn - 1: vFail, 1: vFail} {
+			if _, err := r.app.db.Exec("UPDATE arca_codes SET paid_at=?, paid_asset=?, paid_atoms=? WHERE id=?", now(), testnetUSDXAsset, returned, code.ID); err != nil {
+				t.Fatal(err)
+			}
+			got := r.app.arcaCheck("arca-invoice", &User{ID: 1})
+			if got.Verdict != want {
+				t.Errorf("returned %d of %d: %+v, want %v", returned, tc.sent, got, want)
+			} else if want == vFail && !strings.Contains(got.Note, amountText(tc.allowance)) {
+				t.Errorf("missing allowance of %d atoms in %q", tc.allowance, got.Note)
+			}
+		}
 	}
 }
