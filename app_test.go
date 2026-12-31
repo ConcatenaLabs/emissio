@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestServer(t *testing.T) (*App, *httptest.Server, *http.Client) {
@@ -405,20 +406,58 @@ func TestTelegramAgeEstimate(t *testing.T) {
 	if created.Year() < 2015 || created.Year() > 2017 {
 		t.Fatalf("id 150M estimated to %s, want ~2016", created.Format("Jan 2006"))
 	}
-	// An ID beyond the newest anchor is flagged weak.
-	if _, weak := tgEstimateCreation(9_000_000_000); !weak {
-		t.Fatal("huge id not flagged as beyond anchors")
+	first, last := tgAnchors[0], tgAnchors[len(tgAnchors)-1]
+	for _, id := range []int64{1000, first.ID} {
+		if created, weak := tgEstimateCreation(id); created.UnixMilli() != first.MS || weak {
+			t.Errorf("id %d: got %v, weak=%t, want first anchor and weak=false", id, created, weak)
+		}
 	}
-	// Very small IDs clamp to the first anchor (2013).
-	created, _ = tgEstimateCreation(1000)
-	if created.Year() != 2013 {
-		t.Fatalf("tiny id estimated to %d, want 2013", created.Year())
+	for _, id := range []int64{last.ID, 9_000_000_000} {
+		if created, weak := tgEstimateCreation(id); created.UnixMilli() != last.MS || !weak {
+			t.Errorf("id %d: got %v, weak=%t, want last anchor and weak=true", id, created, weak)
+		}
 	}
 	// Anchors must be sorted for interpolation.
 	for i := 1; i < len(tgAnchors); i++ {
-		if tgAnchors[i].ID <= tgAnchors[i-1].ID {
-			t.Fatalf("anchors not sorted at %d", i)
+		prev, cur := tgAnchors[i-1], tgAnchors[i]
+		if cur.ID <= prev.ID || (prev.ID >= 1_974_255_900 && cur.MS <= prev.MS) {
+			t.Fatalf("anchors out of order at %d: %v then %v", i, prev, cur)
 		}
+	}
+}
+
+func TestTelegramRecentAgeEstimates(t *testing.T) {
+	at := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		id   int64
+		year int
+		old  bool
+	}{
+		{5_500_000_000, 2022, true},
+		{5_520_018_289, 2022, true},
+		{6_200_000_000, 2023, true},
+		{7_200_000_000, 2024, true},
+		{7_550_000_000, 2025, false},
+	} {
+		created, weak := tgEstimateCreation(tc.id)
+		created = created.UTC()
+		if weak || created.Year() != tc.year || (tc.year == 2025 && created.Month() > time.March) {
+			t.Errorf("id %d: got %v, weak=%t, want %d and weak=false", tc.id, created, weak, tc.year)
+		}
+		if got := oldEnough(created, at); got != tc.old {
+			t.Errorf("id %d: oldEnough on %v = %t, want %t", tc.id, at, got, tc.old)
+		}
+	}
+}
+
+func TestTelegramBeyondAnchorReview(t *testing.T) {
+	setTelegramReviewTime(t)
+	g := newTgRig(t)
+	_, code, _ := g.account(t, "review@example.com", "10.3.0.15")
+	g.bot.send(9_000_000_000, "review_tg", code, 0)
+	g.poll(t)
+	if got := g.app.checkTelegramBot("review_tg", code); got.Verdict != vReview {
+		t.Fatalf("expected manual review for id beyond last anchor, got %+v", got)
 	}
 }
 
