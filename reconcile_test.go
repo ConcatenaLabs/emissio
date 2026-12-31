@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -45,7 +46,7 @@ func (r *arcaRig) start() {
 	clearReservations(db) // as the serving process does before it listens
 	bin, _ := filepath.Abs("testdata/fake-arca.py")
 	r.app = NewApp(Config{RedditBase: "http://127.0.0.1:9", TelegramBase: "http://127.0.0.1:9", XBase: "http://127.0.0.1:9",
-		ArcaBin: bin, ArcaDatadir: r.dir}, db)
+		ArcaBin: bin, ArcaDatadir: r.dir, PolicyAsset: testnetPolicyAsset}, db)
 	if r.srv == nil {
 		r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { r.app.routes().ServeHTTP(w, q) }))
 		r.t.Cleanup(func() { r.srv.Close(); r.app.db.Close() })
@@ -67,17 +68,21 @@ func (r *arcaRig) post(slug, action string, v url.Values) string {
 // accepted it: in the wallet's list of coins, never in the follower's own
 // sync. Its record names code c, or no code.
 func (r *arcaRig) coin(leaf, value string, c *arcaCode) {
-	var coins []map[string]string
-	if b, err := os.ReadFile(filepath.Join(r.dir, "coins.json")); err == nil {
-		json.Unmarshal(b, &coins)
-	}
-	coins = append(coins, map[string]string{"leaf_id": leaf, "asset": strings.Repeat("ab", 32), "value": value, "kind": "transfer", "state": "live"})
-	b, _ := json.Marshal(coins)
-	os.WriteFile(filepath.Join(r.dir, "coins.json"), b, 0o600)
 	rec := synthRecord(r.t, nil, randHex(32), randHex(32), nil)
 	if c != nil {
 		rec = synthRecord(r.t, nil, c.Owner, c.OwnerNonce, nil)
 	}
+	r.coinWithRecord(leaf, strings.Repeat("ab", 32), value, rec)
+}
+
+func (r *arcaRig) coinWithRecord(leaf, asset, value, rec string) {
+	var coins []map[string]string
+	if b, err := os.ReadFile(filepath.Join(r.dir, "coins.json")); err == nil {
+		json.Unmarshal(b, &coins)
+	}
+	coins = append(coins, map[string]string{"leaf_id": leaf, "asset": asset, "value": value, "kind": "transfer", "state": "live"})
+	b, _ := json.Marshal(coins)
+	os.WriteFile(filepath.Join(r.dir, "coins.json"), b, 0o600)
 	r.rec(leaf, rec)
 }
 
@@ -103,6 +108,92 @@ func (r *arcaRig) credits(subID int64) int {
 	var n int
 	r.app.db.QueryRow("SELECT COUNT(*) FROM ledger WHERE kind = 'submission' AND ref_id = ?", subID).Scan(&n)
 	return n
+}
+
+func TestSwapProvenanceMigration(t *testing.T) {
+	r := newArcaRig(t)
+	if _, err := r.app.db.Exec("ALTER TABLE arca_coins DROP COLUMN swap_provenance"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.app.db.Exec("INSERT INTO arca_coins (leaf_id, read_at, seen_at) VALUES ('old', 1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		r.restart()
+		var got int
+		if err := r.app.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = 'old'").Scan(&got); err != nil || got != want {
+			t.Fatalf("after migration: got %d, want %d, err = %v", got, want, err)
+		}
+	}
+	check(0)
+	if _, err := r.app.db.Exec("UPDATE arca_coins SET swap_provenance = 1 WHERE leaf_id = 'old'"); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}
+
+func TestReconcileSwapProvenance(t *testing.T) {
+	const usdx, tseq = testnetUSDXAsset, testnetPolicyAsset
+	plain := synthTransfer(t, nil, randHex(32), randHex(32), nil, usdx)
+	trade := synthTransfer(t, nil, randHex(32), randHex(32), nil, usdx, tseq)
+	// The real htlc-2 fixture has two assets. Isolate the lock tag here.
+	lock := append(bytes.Clone(plain), make([]byte, 32+4+32+2)...)
+	lock[1] = 10
+	for _, tc := range []struct {
+		name       string
+		input      []byte
+		outputs    []string
+		provenance int
+		want       verdict
+	}{
+		{"untouched faucet coins", plain, []string{strings.ToUpper(usdx), usdx}, 0, vFail},
+		{"multi-asset payment", plain, []string{usdx, tseq}, 1, vPass},
+		{"multi-asset ancestor", trade, []string{usdx}, 1, vPass},
+		{"order fill", realOf(t, "fill", 1626), []string{usdx}, 1, vPass},
+		{"htlc-2 claim", lock, []string{usdx}, 1, vPass},
+		{"outside faucet", nil, []string{strings.Repeat("ab", 32)}, 0, vPass},
+		{"tSEQ after swap", trade, []string{tseq}, 1, vFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newArcaRig(t)
+			user, err := getUserByID(r.app.db, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := r.addCode("swap", randHex(32), randHex(32))
+			var input []byte
+			if tc.input != nil {
+				input = tc.input[1:] // the version is only written once
+			}
+			raw := synthTransfer(t, input, c.Owner, c.OwnerNonce, nil, tc.outputs...)
+			value := "1" + proofTag(user.ClaimCode)
+			r.coinWithRecord("paid", tc.outputs[0], value, hex.EncodeToString(raw))
+			r.app.reconcileCoins(nil)
+			var got int
+			if err := r.app.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = 'paid' AND read_at != 0").Scan(&got); err != nil || got != tc.provenance {
+				t.Fatalf("swap_provenance = %d, want %d, err = %v", got, tc.provenance, err)
+			}
+			if paid := r.app.codeOf(1, "swap"); paid == nil || paid.PaidLeaf != "paid" {
+				t.Fatalf("wrong payment: %+v", paid)
+			}
+			if res := r.app.arcaCheck("arca-swap", user); res.Verdict != tc.want {
+				t.Fatalf("swap verdict = %v, want %v: %s", res.Verdict, tc.want, res.Note)
+			}
+			if tc.want == vFail && tc.provenance == 0 {
+				// A later swap to the spent code cannot qualify its first payment.
+				later := synthTransfer(t, trade[1:], c.Owner, c.OwnerNonce, nil, usdx)
+				r.coinWithRecord("later", usdx, value, hex.EncodeToString(later))
+				r.app.reconcileCoins([]string{"later"})
+				page := get(t, r.client, r.srv.URL+"/tasks/web-wallet-swap")
+				for _, want := range []string{"without a swap in its record", "swap in the Swap tab first", "Get a new receive code"} {
+					if !strings.Contains(page, want) {
+						t.Errorf("swap page missing %q", want)
+					}
+				}
+			}
+		})
+	}
 }
 
 // A payment another command accepted, never in the follower's own sync, is

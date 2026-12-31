@@ -79,6 +79,12 @@ func randHex(n int) string {
 // own leaf is owner and nonce: it spends input (a record without its
 // version byte; a real batch leaf when nil) and pays one output to script.
 func synthRecord(t *testing.T, input []byte, owner, nonce string, script []byte) string {
+	return hex.EncodeToString(synthTransfer(t, input, owner, nonce, script, strings.Repeat("ab", 32)))
+}
+
+// synthTransfer writes one output per asset ID, including any repeats.
+func synthTransfer(t *testing.T, input []byte, owner, nonce string, script []byte, assets ...string) []byte {
+	t.Helper()
 	if input == nil {
 		input = realOf(t, "batch", 362)[1:]
 	}
@@ -86,18 +92,59 @@ func synthRecord(t *testing.T, input []byte, owner, nonce string, script []byte)
 	w.Write([]byte{coinRecordVersion, 1, 1})
 	w.Write(input)
 	w.Write(make([]byte, 8+4*64)) // checkpoint value, four signatures
-	w.WriteByte(1)                // one output
-	w.Write(bytes.Repeat([]byte{0xab}, 32))
-	binary.Write(&w, binary.LittleEndian, uint64(1000))
-	w.WriteByte(byte(len(script))) // a compact size under 0xfd
-	w.Write(script)
+	if input[0] == 10 {
+		w.WriteByte(0) // claim with a preimage
+		w.Write(make([]byte, 32))
+	}
+	w.WriteByte(byte(len(assets)))
+	for i, asset := range assets {
+		id, err := hex.DecodeString(asset)
+		if err != nil || len(id) != 32 {
+			t.Fatalf("invalid asset ID %q", asset)
+		}
+		w.Write(id)
+		binary.Write(&w, binary.LittleEndian, uint64(1000+i))
+		w.WriteByte(byte(len(script))) // a compact size under 0xfd
+		w.Write(script)
+	}
 	w.WriteByte(0) // index
 	o, _ := hex.DecodeString(owner)
 	n, _ := hex.DecodeString(nonce)
 	w.Write(o)
 	w.Write(n)
 	w.Write(make([]byte, 32+2)) // creator nonce, exit delay
-	return hex.EncodeToString(w.Bytes())
+	return w.Bytes()
+}
+
+func TestInspectRecordSwapHistory(t *testing.T) {
+	owner, nonce := randHex(32), randHex(32)
+	first, other := strings.Repeat("ab", 32), strings.Repeat("ab", 31)+"ac"
+	multi := synthTransfer(t, nil, owner, nonce, nil, first, first, other, first)
+	single := synthTransfer(t, nil, owner, nonce, nil, first, first)
+	htlc1 := append(bytes.Clone(single), make([]byte, 1+32+4+2)...)
+	htlc1[1] = 3
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want bool
+	}{
+		{"last byte differs", multi, true},
+		{"same asset with change", single, false},
+		{"single-asset htlc-1", htlc1, false},
+		{"different assets in separate transfers", synthTransfer(t, single[1:], owner, nonce, nil, other), false},
+		{"version 2 fill", realNamed(t, "fill-paid"), true},
+		{"version 2 ancestor fill", realNamed(t, "spends-fill"), true},
+		{"htlc-2", realNamed(t, "htlc-2 rd1"), true},
+	} {
+		if _, named, swapped, err := inspectRecord(tc.raw); err != nil || !named || swapped != tc.want {
+			t.Errorf("%s: named = %v, swapped = %v, err = %v", tc.name, named, swapped, err)
+		}
+	}
+	for _, bad := range [][]byte{multi[:len(multi)-1], append(multi, 0)} {
+		if leaf, named, swapped, err := inspectRecord(bad); err != errRecord || named || swapped || leaf != (recLeaf{}) {
+			t.Errorf("damaged record: leaf = %+v, named = %v, swapped = %v, err = %v", leaf, named, swapped, err)
+		}
+	}
 }
 
 // Every vector is read as the arca library reads it: the owner and nonce

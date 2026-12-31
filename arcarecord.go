@@ -20,6 +20,7 @@ package main
 // there, and a record that does not parse to its last byte gives nothing.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -41,9 +42,10 @@ const (
 var errRecord = errors.New("not a coin record this reader knows")
 
 type recReader struct {
-	b   []byte
-	pos int
-	v2  bool // format version 2: an exit flag after each input
+	b       []byte
+	pos     int
+	v2      bool // format version 2: an exit flag after each input
+	swapped bool // a swap in this record or any of its inputs
 }
 
 func (r *recReader) take(n int) ([]byte, error) {
@@ -116,20 +118,27 @@ type recLeaf struct {
 // set for a record this reader cannot read to its last byte, which is never
 // matched to anything.
 func ownLeaf(raw []byte) (l recLeaf, named bool, err error) {
+	l, named, _, err = inspectRecord(raw)
+	return l, named, err
+}
+
+// inspectRecord reports the coin's own leaf and swap history only after
+// reading the complete record, including every input's record.
+func inspectRecord(raw []byte) (l recLeaf, named bool, swapped bool, err error) {
 	r := &recReader{b: raw}
 	v, err := r.u8()
 	if err != nil || (v != coinRecordVersion && v != coinRecordVersionExit) {
-		return recLeaf{}, false, errRecord
+		return recLeaf{}, false, false, errRecord
 	}
 	r.v2 = v == coinRecordVersionExit
 	own, _, err := r.record(0)
 	if err != nil || r.pos != len(r.b) {
-		return recLeaf{}, false, errRecord
+		return recLeaf{}, false, false, errRecord
 	}
 	if own == nil {
-		return recLeaf{}, false, nil
+		return recLeaf{}, false, r.swapped, nil
 	}
-	return *own, true, nil
+	return *own, true, r.swapped, nil
 }
 
 // record reads one record and gives its own leaf, when it names one, and
@@ -195,9 +204,14 @@ func (r *recReader) body(tag, depth int) (*recLeaf, error) {
 		if err := r.inputs(depth); err != nil {
 			return nil, err
 		}
-		m, err := r.outputs(recMaxOutputs)
+		m, multiAsset, err := r.outputs(recMaxOutputs)
 		if err != nil {
 			return nil, err
+		}
+		// An atomic trade pays both assets in one transfer. An htlc-2
+		// lock also identifies a swap even when it pays one asset.
+		if multiAsset || tag == 10 {
+			r.swapped = true
 		}
 		if idx, err := r.u8(); err != nil || idx >= m {
 			return nil, errRecord
@@ -235,6 +249,7 @@ func (r *recReader) body(tag, depth int) (*recLeaf, error) {
 		}
 		return &recLeaf{hex.EncodeToString(kn[:32]), hex.EncodeToString(kn[32:])}, nil
 	case 4: // a fill of an order
+		r.swapped = true
 		if _, _, err := r.record(depth + 1); err != nil {
 			return nil, err
 		}
@@ -244,7 +259,7 @@ func (r *recReader) body(tag, depth int) (*recLeaf, error) {
 		if err := r.inputs(depth); err != nil {
 			return nil, err
 		}
-		m, err := r.outputs(recMaxFillOutputs)
+		m, _, err := r.outputs(recMaxFillOutputs)
 		if err != nil || m < 2 {
 			return nil, errRecord
 		}
@@ -288,7 +303,7 @@ func innerLeaf(rec []byte) (*recLeaf, error) {
 	return &recLeaf{hex.EncodeToString(rec[3:35]), hex.EncodeToString(rec[35:67])}, nil
 }
 
-// inputs skips a transfer's inputs: each a full record, its checkpoint
+// inputs reads a transfer's inputs: each a full record, its checkpoint
 // value and four signatures, in version 2 an exit flag, and for an htlc-2
 // coin how it is spent (a claim with its preimage, or a refund).
 func (r *recReader) inputs(depth int) error {
@@ -328,26 +343,33 @@ func (r *recReader) inputs(depth int) error {
 	return nil
 }
 
-// outputs skips a transfer's outputs and gives their count.
-func (r *recReader) outputs(max int) (int, error) {
-	m, err := r.u8()
-	if err != nil {
-		return 0, err
+// outputs compares asset IDs within a single transfer or fill.
+func (r *recReader) outputs(max int) (count int, multiAsset bool, err error) {
+	count, err = r.u8()
+	if err != nil || count == 0 || count > max {
+		return 0, false, errRecord
 	}
-	if m == 0 || m > max {
-		return 0, errRecord
-	}
-	for i := 0; i < m; i++ {
-		if err := r.skip(32 + 8); err != nil {
-			return 0, err
+	var first []byte
+	for i := 0; i < count; i++ {
+		asset, err := r.take(32)
+		if err != nil {
+			return 0, false, err
+		}
+		if i == 0 {
+			first = asset
+		} else if !bytes.Equal(asset, first) {
+			multiAsset = true
+		}
+		if err := r.skip(8); err != nil {
+			return 0, false, err
 		}
 		n, err := r.compactSize()
 		if err != nil || n > recMaxDestination {
-			return 0, errRecord
+			return 0, false, errRecord
 		}
 		if err := r.skip(int(n)); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	return m, nil
+	return count, multiAsset, nil
 }

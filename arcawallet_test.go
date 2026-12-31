@@ -26,6 +26,27 @@ func TestInvoiceAmount(t *testing.T) {
 	}
 }
 
+func TestFaucetAssets(t *testing.T) {
+	t.Setenv("EMISSIO_FAUCET_ASSETS", "")
+	cfg := loadConfig()
+	if len(cfg.FaucetAssets) != 6 {
+		t.Fatalf("default faucet assets: %v", cfg.FaucetAssets)
+	}
+	for _, s := range cfg.FaucetAssets {
+		if id, err := hex.DecodeString(s); err != nil || len(id) != 32 {
+			t.Errorf("invalid faucet asset %q", s)
+		}
+	}
+	other := strings.Repeat("ab", 32)
+	t.Setenv("EMISSIO_FAUCET_ASSETS", " "+strings.ToUpper(other)+" , ,"+testnetUSDXAsset)
+	db := mustOpenDB(filepath.Join(t.TempDir(), "test.db"))
+	defer db.Close()
+	app := NewApp(loadConfig(), db)
+	if len(app.faucetAsset) != 2 || !app.faucetAsset[other] || !app.faucetAsset[testnetUSDXAsset] {
+		t.Fatalf("configured faucet assets: %v", app.faucetAsset)
+	}
+}
+
 func TestArcaTasks(t *testing.T) {
 	app, srv, client := newTestServer(t)
 	everyAccountMayDrawOnWallets(t, app) // Emissio's wallets pay a verified account with an approved link

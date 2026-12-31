@@ -175,12 +175,12 @@ The check is automatic: Emissio's own record of the payment.`,
 		reward: 25, cap: 2000, needsTxid: false, sort: 40, needs: []string{"link-web-wallet"},
 		body: `Trade one asset for another in the web wallet, then use what you got.
 
-- Open Swap, choose what you pay and what you receive, enter an amount, then press Review and Trade.
+- Open Swap and choose an asset other than tSEQ to receive. Enter an amount, then press Review and Trade.
 - Press the button below for Emissio's receive code for your account.
 - In Send, pay that code an amount of the asset you got that ends in your proof decimals, for example 1.{PROOF}.
 - Submit the task once it is sent.
 
-The check is automatic: the payment must reach your code with your proof decimals, in an asset other than tSEQ.`,
+Emissio checks your proof decimals and the coin's history. If the faucet offers that asset, the history must show a swap. Sending coins straight from the faucet does not count.`,
 	},
 	{
 		slug: "web-wallet-name", title: "Get paid at your payment name", category: "Web wallet", surface: "webwallet", check: "arca-name",

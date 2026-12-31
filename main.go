@@ -23,6 +23,16 @@ var tplFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
+const (
+	testnetPolicyAsset  = "c8eccacf0953e1931cd31e434d8319101cc36e6c38b0e2104d8687552fae3e40"
+	testnetUSDXAsset    = "2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de"
+	testnetFaucetAssets = testnetPolicyAsset + "," + testnetUSDXAsset + "," +
+		"e39685e718516156679088d9400d11a1eb82bf7cc27c5b9f5a614b8c91246d13," + // EURX
+		"3a0f9192219db59f8d7f87d93ac6311095dfe1255d149727b87baaa7d2cc71a1," + // GOLD
+		"57dfa6b0eff594cc3ef1de5555e0526d1eb5590289e014e7663b292edcd63f48," + // SILVR
+		"4dfe69c334a9cdf4005ddf3889bba1bc397703fa8da669254877f3209caf7c8f" // OILX
+)
+
 type Config struct {
 	Listen        string
 	DBPath        string
@@ -49,10 +59,11 @@ type Config struct {
 	TgAPIBase     string // the Bot API; empty: https://api.telegram.org
 
 	// Task checks against the public services (checks.go).
-	CompagesURL string   // the bridge's API base, e.g. https://sequentiatestnet.com/bridge/api
-	PoolsURL    string   // the pool board's feed, e.g. https://sequentiatestnet.com/pools/pools.json
-	SumsURL     string   // the download page's checksum list
-	FaucetAddrs []string // addresses the faucet pays from
+	CompagesURL  string   // the bridge's API base, e.g. https://sequentiatestnet.com/bridge/api
+	PoolsURL     string   // the pool board's feed, e.g. https://sequentiatestnet.com/pools/pools.json
+	SumsURL      string   // the download page's checksum list
+	FaucetAddrs  []string // addresses the faucet pays from
+	FaucetAssets []string // asset IDs that require swap history for arca-swap
 
 	// Emissio's own testnet wallet (counterparty.go), held by the node
 	// NodeCLI reaches. Empty: the counterparty tasks are off.
@@ -136,8 +147,8 @@ func loadConfig() Config {
 		RedditID:      envOr("EMISSIO_REDDIT_CLIENT_ID", ""),
 		RedditSecret:  envOr("EMISSIO_REDDIT_CLIENT_SECRET", ""),
 		RedditToken:   envOr("EMISSIO_REDDIT_TOKEN_SECRET", ""),
-		PolicyAsset:   envOr("EMISSIO_POLICY_ASSET", "c8eccacf0953e1931cd31e434d8319101cc36e6c38b0e2104d8687552fae3e40"),
-		USDXAsset:     envOr("EMISSIO_USDX_ASSET", "2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de"),
+		PolicyAsset:   envOr("EMISSIO_POLICY_ASSET", testnetPolicyAsset),
+		USDXAsset:     envOr("EMISSIO_USDX_ASSET", testnetUSDXAsset),
 		NodeCLI:       envOr("EMISSIO_CLI", ""),
 		NodeDatadir:   envOr("EMISSIO_DATADIR", ""),
 		BtcPeersFile:  envOr("EMISSIO_BTC_PEERS", ""),
@@ -148,6 +159,7 @@ func loadConfig() Config {
 		PoolsURL:      envOr("EMISSIO_POOLS", ""),
 		SumsURL:       envOr("EMISSIO_SUMS", ""),
 		FaucetAddrs:   strings.Split(envOr("EMISSIO_FAUCET_ADDRESSES", "tb1phruj5gk2nqrd4atn58rjr7msakm64fxsh5famwwerraz5wu29qnqkk43tk"), ","),
+		FaucetAssets:  strings.Split(envOr("EMISSIO_FAUCET_ASSETS", testnetFaucetAssets), ","),
 		Wallet:        envOr("EMISSIO_WALLET", ""),
 		WalletFeeRate: envOr("EMISSIO_WALLET_FEE_RATE", "2"),
 		ArcaBin:       envOr("EMISSIO_ARCA", ""),
@@ -227,6 +239,7 @@ type App struct {
 	mailLimit       *slidingLimiter
 	mailIPLimit     *slidingLimiter
 	faucetAddr      map[string]bool
+	faucetAsset     map[string]bool
 	tgNameOnce      sync.Once // the bot's username, read once (telegram.go)
 	tgName          string
 	arcaWorker      *arcaWorker
@@ -242,6 +255,9 @@ type App struct {
 }
 
 func NewApp(cfg Config, db *sql.DB) *App {
+	if cfg.FaucetAssets == nil {
+		cfg.FaucetAssets = strings.Split(testnetFaucetAssets, ",")
+	}
 	a := &App{
 		cfg:             cfg,
 		db:              db,
@@ -251,16 +267,22 @@ func NewApp(cfg Config, db *sql.DB) *App {
 		mailer:          newMailer(cfg),
 		mailLimit:       newSlidingLimiter(limitRule{time.Hour, 3}, limitRule{24 * time.Hour, 10}),
 		mailIPLimit:     newSlidingLimiter(limitRule{time.Hour, 10}, limitRule{24 * time.Hour, 40}),
-	}
-	a.faucetAddr = map[string]bool{}
-	for _, s := range cfg.FaucetAddrs {
-		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
-			a.faucetAddr[s] = true
-		}
+		faucetAddr:      lowerSet(cfg.FaucetAddrs),
+		faucetAsset:     lowerSet(cfg.FaucetAssets),
 	}
 	a.tpls = parseTemplates(cfg)
 	a.loadCoreCompatWarning()
 	return a
+}
+
+func lowerSet(values []string) map[string]bool {
+	set := make(map[string]bool, len(values))
+	for _, s := range values {
+		if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+			set[s] = true
+		}
+	}
+	return set
 }
 
 func parseTemplates(cfg Config) map[string]*template.Template {
