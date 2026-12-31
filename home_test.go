@@ -192,3 +192,58 @@ func TestReseedTasksOrder(t *testing.T) {
 		t.Errorf("the path does not start with the web wallet's link task: %s", groups[0].Tasks[0].Slug)
 	}
 }
+
+func TestProgramScheduleAndDocsAlignment(t *testing.T) {
+	app, srv, client := newTestServer(t)
+
+	home := get(t, client, srv.URL+"/")
+	for _, want := range []string{
+		`href="https://docs.sequentia.io"`,
+		"6-month cliff, 24-month linear vesting, 12-month post-vest staking-only period",
+	} {
+		if !strings.Contains(home, want) {
+			t.Errorf("home missing %q", want)
+		}
+	}
+
+	rules := get(t, client, srv.URL+"/rules")
+	for _, want := range []string{
+		"32,285,714 SEQ",
+		"6-month cliff from mainnet launch, followed by 24-month linear vesting (months 7 to 30)",
+		"12-month post-vest staking-only period before becoming freely transferable (months 19 to 42)",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("rules missing %q", want)
+		}
+	}
+
+	guide := get(t, client, srv.URL+"/guide")
+	if !strings.Contains(guide, "6-month cliff, 24-month linear vesting, and a 12-month post-vest staking-only period") {
+		t.Error("guide missing vesting and staking-only schedule")
+	}
+
+	sec := get(t, client, srv.URL+"/security")
+	for _, want := range []string{"Ambra (the Android wallet)", `href="https://docs.sequentia.io"`} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("security page missing %q", want)
+		}
+	}
+
+	var btcBody string
+	if err := app.db.QueryRow("SELECT body FROM tasks WHERE slug = 'web-wallet-btc'").Scan(&btcBody); err != nil {
+		t.Fatalf("query web-wallet-btc body: %v", err)
+	}
+	if !strings.Contains(btcBody, "open Swap to trade any test asset from the wallet's faucet card for BTC") || strings.Contains(btcBody, "native BTC") {
+		t.Errorf("web-wallet-btc task copy missing in-wallet swap guidance or still says native BTC: %q", btcBody)
+	}
+
+	register(t, client, srv.URL, "schedule@x.io")
+	acct := get(t, client, srv.URL+"/account")
+	if !strings.Contains(acct, "6-month cliff, 24-month linear vesting, 12-month post-vest staking-only period") {
+		t.Error("account page missing vesting and staking-only schedule")
+	}
+	bugs := get(t, client, srv.URL+"/bugs")
+	if !strings.Contains(bugs, `<option value="ambra-mobile">Ambra (Android wallet)</option>`) {
+		t.Error("bugs page missing Ambra (Android wallet) surface option")
+	}
+}

@@ -34,14 +34,14 @@
     <p class="small">Link one social account on <a href="{{base}}/account#verified">your account page</a>: tasks are credited once it is linked, and a task whose evidence passed before then is credited when it is, while the task still has rewards left.</p>
     {{end}}
     {{if and (not .Held) (or (not .Verified) (not .HasAddress))}}
-    <p class="small muted">To be paid at launch, {{if not .Verified}}verify one social account{{if not .HasAddress}} and {{end}}{{end}}{{if not .HasAddress}}add your mainnet address{{end}} on <a href="{{base}}/account">your account page</a>.</p>
+    <p class="small muted">To qualify for the launch allocation, {{if not .Verified}}verify one social account{{if not .HasAddress}} and {{end}}{{end}}{{if not .HasAddress}}add your mainnet address{{end}} on <a href="{{base}}/account">your account page</a>.</p>
     {{end}}
   </li>
   {{else}}
   <li class="step">
     <span class="step-no" aria-hidden="true">2</span>
     <h2>Join Emissio and earn for what you do</h2>
-    <p>Every task you complete, bug you find and competition you win is credited to your Emissio account in Sequence tokens (SEQ), paid to your own address when Sequentia launches. Link one social account to your Emissio account first: tasks checked automatically are credited once it is linked.</p>
+    <p>Every task you complete, bug you find and competition you win is credited to your Emissio account in Sequence tokens (SEQ), allocated to your own mainnet address under the program rules when Sequentia launches. Link one social account to your Emissio account first: tasks checked automatically are credited once it is linked.</p>
     <p class="step-action"><a class="btn" href="{{base}}/register">Create your account</a> <a class="btn ghost" href="{{base}}/login">Sign in</a></p>
   </li>
   {{end}}
@@ -106,6 +106,6 @@
       <span class="small muted">{{seq $d.RefBonus}} SEQ each for you and a friend you bring, once you have each earned {{seq $d.RefMin}} SEQ.</span>
     </a>
   </div>
-  <p class="muted small payout-line">Balances are paid at launch to the mainnet address on your account, which needs one verified social account (Telegram, X or Reddit, at least two years old; {{seq $d.Verif}} SEQ each). No documents. See the <a href="{{base}}/guide">address guide</a> and the <a href="{{base}}/rules">program rules</a>.</p>
+  <p class="muted small payout-line">Balances are allocated at mainnet launch to the address on your account under the <a href="{{base}}/rules">program rules</a> (6-month cliff, 24-month linear vesting, 12-month post-vest staking-only period), and require one verified social account (Telegram, X or Reddit, at least two years old; {{seq $d.Verif}} SEQ each). No documents. See the <a href="{{base}}/guide">address guide</a>.</p>
 </div>
 {{end}}

@@ -150,9 +150,9 @@ The check is automatic: only a wallet that received the payment knows what to se
 	{
 		slug: "web-wallet-btc", title: "Pay Emissio in BTC", category: "Web wallet", surface: "webwallet", check: "arca-pay-btc",
 		reward: 20, cap: 2000, needsTxid: false, sort: 70, needs: []string{"link-web-wallet"},
-		body: `The web wallet holds native BTC beside every Sequentia asset, and pays it in seconds to another wallet's receive code.
+		body: `The web wallet holds Bitcoin (BTC) beside every Sequentia asset, and pays it in seconds to another wallet's receive code.
 
-- Get some testnet4 BTC into the web wallet: its Receive code takes BTC too, from any Bitcoin testnet4 faucet.
+- Get some testnet4 BTC into the web wallet: open Swap to trade any test asset from the wallet's faucet card for BTC, or send testnet4 BTC to your Receive code from another Bitcoin testnet4 wallet or faucet.
 - Press the button below for Emissio's receive code for your account.
 - In Send, paste it as the recipient, choose BTC, and send any amount.
 - Submit the task once it is sent.
@@ -517,7 +517,7 @@ var seedComps = []seedComp{
 		slug:         "artwork-2026",
 		title:        "Sequentia community artwork",
 		prizes:       "2000,750,250",
-		closesInDays: 28,
+		closesInDays: 90,
 		body: `Design a piece of artwork that captures what Sequentia is: a Bitcoin sidechain where every asset has equal standing, anchored to Bitcoin block by block.
 
 What to submit

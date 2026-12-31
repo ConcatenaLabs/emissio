@@ -1,7 +1,7 @@
 {{define "content"}}
 <div class="eyebrow">Guide</div>
 <h1>Generate a mainnet address safely</h1>
-<p class="lede muted">Your Emissio balance is paid at launch to a Sequentia mainnet address that you control. Generating one is exactly as easy, and exactly as serious, as generating a Bitcoin keypair: Sequentia uses the same seed phrases, the same key derivation, and the same address format as Bitcoin.</p>
+<p class="lede muted">Your Emissio balance is allocated at mainnet launch to a Sequentia mainnet address that you control, under the vesting and staking-only schedule in the <a href="{{base}}/rules">program rules</a>. Generating one is exactly as easy, and exactly as serious, as generating a Bitcoin keypair: Sequentia uses the same seed phrases, the same key derivation, and the same address format as Bitcoin.</p>
 
 <div class="section">
   <h2>What you are making</h2>
@@ -43,7 +43,7 @@
 
 <div class="section">
   <h2>At launch</h2>
-  <p>Your balance is paid on the Sequentia mainnet to the address on your account. To see and spend it, restore your seed phrase in a Sequentia wallet. Sequentia wallets are dual-chain: the same seed gives you your Sequentia assets and a Bitcoin wallet side by side, sharing the same address format.</p>
+  <p>Your balance is allocated on the Sequentia mainnet to the address on your account (6-month cliff, 24-month linear vesting, and a 12-month post-vest staking-only period on each vested tranche; see the <a href="{{base}}/rules">program rules</a>). Restore your seed phrase in a Sequentia wallet to view your allocation, stake vested tokens, and spend them once each tranche's staking-only period ends. Sequentia wallets are dual-chain: the same seed gives you your Sequentia assets and a Bitcoin wallet side by side, sharing the same address format.</p>
   <p class="u-margin-top-1-2rem"><a class="btn" href="{{base}}/account">Add your address</a></p>
 </div>
 {{end}}

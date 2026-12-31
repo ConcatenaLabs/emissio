@@ -1,6 +1,6 @@
 # Emissio
 
-Emissio is the Sequentia community rewards platform: an account-based web app where contributors earn the Sequence token (SEQ) for testnet work, competition wins, and accepted security reports. Balances are credited to an on-platform ledger and paid out at mainnet launch to a mainnet address the user registers; there is no mainnet today, and everything you interact with runs on the Sequentia public testnet.
+Emissio is the Sequentia community rewards platform: an account-based web app where contributors earn the Sequence token (SEQ) for testnet work, competition wins, and accepted security reports. Balances are credited to an on-platform ledger and allocated at mainnet launch to a mainnet address the user registers under the Community Airdrop & Grants schedule (6-month cliff, 24-month linear vesting across months 7 to 30, stakeable once vested, with a 12-month post-vest staking-only period before free transferability across months 19 to 42); there is no mainnet today, and everything you interact with runs on the Sequentia public testnet.
 
 Live instance: https://sequentiatestnet.com/emissio/
 
@@ -16,7 +16,7 @@ Sequentia is a Bitcoin sidechain for asset tokenization and disintermediated exc
 | [`sequentia-electrs`](https://github.com/ConcatenaLabs/sequentia-electrs) | The electrs fork: Rust indexer + Esplora REST API for Sequentia and its Bitcoin testnet4 parent chain. |
 | [`emissio`](https://github.com/ConcatenaLabs/emissio) | Emissio: community rewards platform, earning Sequence tokens (SEQ) for testnet contributions. |
 
-Protocol documentation lives in [`Sequentia/doc/sequentia/`](https://github.com/ConcatenaLabs/Sequentia/tree/HEAD/doc/sequentia).
+Protocol documentation and specifications are published at [docs.sequentia.io](https://docs.sequentia.io) and in [`Sequentia/doc/sequentia/`](https://github.com/ConcatenaLabs/Sequentia/tree/HEAD/doc/sequentia).
 
 ## What it does
 
@@ -28,7 +28,7 @@ This is testnet software supporting a testnet program. Reward balances are progr
 
 You need an account (email + password, 10 characters minimum), one per mailbox: an address with a +tag, or a Gmail address with dots, delivers to the same inbox as the plain one, so registration refuses it once that mailbox has an account (`emailkey.go`); accounts that already share a mailbox are linked on the admin desk. When the instance sends mail, a link confirms the address, and an account earns (submits evidence, files bug reports, requests a verification, enters a competition) once it has; a forgotten password is reset from a link sent to the address. Without mail, an admin makes a one-time reset link from the user list and sends it to the account's address by hand. Every account gets a public claim code, which ties evidence to your account: you put it in a social-media bio or an X post for verification, and it doubles as your referral code.
 
-All amounts below are whole SEQ, credited to your ledger. On the testnet you work with tSEQ and testnet assets; the rewards themselves are Sequence tokens paid at mainnet launch. Program pool: 32,285,714 SEQ.
+All amounts below are whole SEQ, credited to your ledger. On the testnet you work with tSEQ and testnet assets; the rewards themselves are Sequence tokens allocated at mainnet launch under the Community Airdrop & Grants schedule (6-month cliff, 24-month linear vesting, 12-month post-vest staking-only period). Program pool: 32,285,714 SEQ.
 
 ### Testnet tasks
 
@@ -154,7 +154,7 @@ The account page opens with the tester's progress: for each stage of the path, h
 
 ### Bug reports
 
-The bug page (`/bugs`) takes a report of anything wrong on the public testnet: the surface (explorer, faucet, Compages, Sequentia Core, the staking pool board, this site), a title, the steps to reproduce, what was expected and what happened, and an optional screenshot (PNG, JPEG, GIF or WebP, up to 2 MB, judged by its bytes). An account files up to ten a day and follows each one's status on the same page. A report earns nothing until an admin reproduces and accepts it, at a severity whose reward is fixed in `bugTiers` (`bugs.go`):
+The bug page (`/bugs`) takes a report of anything wrong on the public testnet: the surface (web wallet, Ambra Android wallet, explorer, faucet, Compages, Sequentia Core, the staking pool board, this site), a title, the steps to reproduce, what was expected and what happened, and an optional screenshot (PNG, JPEG, GIF or WebP, up to 2 MB, judged by its bytes). An account files up to ten a day and follows each one's status on the same page. A report earns nothing until an admin reproduces and accepts it, at a severity whose reward is fixed in `bugTiers` (`bugs.go`):
 
 | Severity | Reward |
 |---|---|
