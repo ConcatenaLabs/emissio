@@ -203,6 +203,7 @@ func openDB(path string) (*sql.DB, error) {
 	if _, err := db.Exec(counterpartySchema + signalSchema + deskSchema + walletLinkSchema + arcaSchema + arcaCoinSchema + btcNodeSchema); err != nil {
 		panic(err)
 	}
+	db.Exec("ALTER TABLE arca_coins ADD COLUMN swap_provenance INTEGER NOT NULL DEFAULT 0")
 	if _, err := db.Exec(tokenSchema); err != nil {
 		panic(err)
 	}

@@ -175,12 +175,12 @@ The check is automatic: Emissio's own record of the payment.`,
 		reward: 25, cap: 2000, needsTxid: false, sort: 40, needs: []string{"link-web-wallet"},
 		body: `Trade one asset for another in the web wallet, then use what you got.
 
-- Open Swap, choose what you pay and what you receive, enter an amount, then press Review and Trade.
+- Open Swap and choose an asset other than tSEQ to receive. Enter an amount, then press Review and Trade.
 - Press the button below for Emissio's receive code for your account.
 - In Send, pay that code an amount of the asset you got that ends in your proof decimals, for example 1.{PROOF}.
 - Submit the task once it is sent.
 
-The check is automatic: the payment must reach your code with your proof decimals, in an asset other than tSEQ.`,
+Emissio checks your proof decimals and the coin's history. If the faucet offers that asset, the history must show a swap. Sending coins straight from the faucet does not count.`,
 	},
 	{
 		slug: "web-wallet-name", title: "Get paid at your payment name", category: "Web wallet", surface: "webwallet", check: "arca-name",
@@ -551,10 +551,15 @@ func seedDB(db *sql.DB) {
 	}
 	// Replace only the obsolete default copy; preserve edited task text.
 	for _, t := range seedTasks {
-		if t.slug == "faucet-consolidate" {
+		switch t.slug {
+		case "faucet-consolidate":
 			if _, err := db.Exec("UPDATE tasks SET title = ?, body = ? WHERE slug = ? AND title = ? AND body = ?",
 				t.title, t.body, t.slug, "Combine two faucet payments in one transaction", oldConsolidationBody); err != nil {
 				log.Fatalf("update consolidation task: %v", err)
+			}
+		case "web-wallet-swap":
+			if _, err := db.Exec("UPDATE tasks SET body = ? WHERE slug = ? AND body = ?", t.body, t.slug, oldSwapBody); err != nil {
+				log.Fatalf("update swap task: %v", err)
 			}
 		}
 	}
@@ -592,3 +597,12 @@ Both coins must be the faucet's own payments, untouched. A coin you have already
 - Once it has confirmed, submit the txid.
 
 The check is automatic: the transaction must carry your proof decimals and spend coins from two faucet payments.`
+
+const oldSwapBody = `Trade one asset for another in the web wallet, then use what you got.
+
+- Open Swap, choose what you pay and what you receive, enter an amount, then press Review and Trade.
+- Press the button below for Emissio's receive code for your account.
+- In Send, pay that code an amount of the asset you got that ends in your proof decimals, for example 1.{PROOF}.
+- Submit the task once it is sent.
+
+The check is automatic: the payment must reach your code with your proof decimals, in an asset other than tSEQ.`

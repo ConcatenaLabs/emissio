@@ -201,6 +201,7 @@ type arcaCode struct {
 	Ark               string
 	WantAsset         string
 	WantAtoms         int64
+	PaidLeaf          string
 	PaidAsset         string
 	PaidAtoms, PaidAt int64
 	BtcSats           int64
@@ -209,9 +210,9 @@ type arcaCode struct {
 
 func (a *App) codeOf(userID int64, purpose string) *arcaCode {
 	var c arcaCode
-	err := a.db.QueryRow(`SELECT id, purpose, request, owner, owner_nonce, ark_address, want_asset, want_atoms, paid_asset, paid_atoms, paid_at, btc_sats, created_at
+	err := a.db.QueryRow(`SELECT id, purpose, request, owner, owner_nonce, ark_address, want_asset, want_atoms, paid_leaf, paid_asset, paid_atoms, paid_at, btc_sats, created_at
 		FROM arca_codes WHERE user_id = ? AND purpose = ? ORDER BY id DESC LIMIT 1`, userID, purpose).
-		Scan(&c.ID, &c.Purpose, &c.Request, &c.Owner, &c.OwnerNonce, &c.Ark, &c.WantAsset, &c.WantAtoms, &c.PaidAsset, &c.PaidAtoms, &c.PaidAt, &c.BtcSats, &c.CreatedAt)
+		Scan(&c.ID, &c.Purpose, &c.Request, &c.Owner, &c.OwnerNonce, &c.Ark, &c.WantAsset, &c.WantAtoms, &c.PaidLeaf, &c.PaidAsset, &c.PaidAtoms, &c.PaidAt, &c.BtcSats, &c.CreatedAt)
 	if err != nil {
 		return nil
 	}
@@ -221,7 +222,7 @@ func (a *App) codeOf(userID int64, purpose string) *arcaCode {
 // codesOf lists the account's codes for one purpose made at or after
 // since, newest first.
 func (a *App) codesOf(userID int64, purpose string, since int64) []*arcaCode {
-	rows, err := a.db.Query(`SELECT id, purpose, request, owner, owner_nonce, ark_address, want_asset, want_atoms, paid_asset, paid_atoms, paid_at, btc_sats, created_at
+	rows, err := a.db.Query(`SELECT id, purpose, request, owner, owner_nonce, ark_address, want_asset, want_atoms, paid_leaf, paid_asset, paid_atoms, paid_at, btc_sats, created_at
 		FROM arca_codes WHERE user_id = ? AND purpose = ? AND created_at >= ? ORDER BY id DESC`, userID, purpose, since)
 	if err != nil {
 		return nil
@@ -230,7 +231,7 @@ func (a *App) codesOf(userID int64, purpose string, since int64) []*arcaCode {
 	var out []*arcaCode
 	for rows.Next() {
 		var c arcaCode
-		if rows.Scan(&c.ID, &c.Purpose, &c.Request, &c.Owner, &c.OwnerNonce, &c.Ark, &c.WantAsset, &c.WantAtoms, &c.PaidAsset, &c.PaidAtoms, &c.PaidAt, &c.BtcSats, &c.CreatedAt) == nil {
+		if rows.Scan(&c.ID, &c.Purpose, &c.Request, &c.Owner, &c.OwnerNonce, &c.Ark, &c.WantAsset, &c.WantAtoms, &c.PaidLeaf, &c.PaidAsset, &c.PaidAtoms, &c.PaidAt, &c.BtcSats, &c.CreatedAt) == nil {
 			out = append(out, &c)
 		}
 	}
@@ -348,6 +349,7 @@ CREATE TABLE IF NOT EXISTS arca_coins (
 	leaf_id TEXT PRIMARY KEY,
 	code_id INTEGER NOT NULL DEFAULT 0,
 	counted INTEGER NOT NULL DEFAULT 0,
+	swap_provenance INTEGER NOT NULL DEFAULT 0,
 	asset TEXT NOT NULL DEFAULT '',
 	atoms INTEGER NOT NULL DEFAULT 0,
 	tries INTEGER NOT NULL DEFAULT 0,
@@ -384,6 +386,25 @@ func (a *App) owedNow(first []string) bool {
 	a.db.QueryRow(`SELECT (SELECT COUNT(*) FROM arca_coins WHERE read_at = 0)
 		+ (SELECT COUNT(*) FROM arca_codes WHERE paid_at = 0 AND created_at > ?)`, now()-codeLife).Scan(&n)
 	return n > 0
+}
+
+// codeLeaves includes paid codes because Emissio can spend their coins
+// in later payouts. Close the rows before attribution needs the connection.
+func (a *App) codeLeaves() (map[recLeaf]bool, error) {
+	rows, err := a.db.Query("SELECT owner, owner_nonce FROM arca_codes")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	leaves := make(map[recLeaf]bool)
+	for rows.Next() {
+		var owner, nonce string
+		if err := rows.Scan(&owner, &nonce); err != nil {
+			return nil, err
+		}
+		leaves[recLeaf{strings.ToLower(owner), strings.ToLower(nonce)}] = true
+	}
+	return leaves, rows.Err()
 }
 
 // reconcileCoins matches the wallet's coins not read before to the codes
@@ -463,6 +484,20 @@ func (a *App) reconcileCoins(first []string) {
 		add(unread[i])
 	}
 	left := len(unread)
+	saveUnread := func() {
+		a.db.Exec("INSERT INTO kv (key, value) VALUES ('arca_reconciled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+			fmt.Sprintf("%d %d", now(), left))
+	}
+	var emissioLeaves map[recLeaf]bool
+	if len(batch) > 0 {
+		emissioLeaves, err = a.codeLeaves()
+		if err != nil {
+			log.Printf("arca: reading code leaves: %v", err)
+			saveUnread() // Retry next follow even if no codes are open.
+			return
+		}
+	}
+	reset := func(l recLeaf) bool { return emissioLeaves[l] }
 	for _, c := range batch {
 		atoms, _ := strconv.ParseInt(c.value, 10, 64)
 		a.db.Exec("INSERT OR IGNORE INTO arca_coins (leaf_id, asset, atoms, seen_at) VALUES (?,?,?,?)", c.leaf, c.asset, atoms, now())
@@ -478,9 +513,9 @@ func (a *App) reconcileCoins(first []string) {
 		}
 		if err == nil {
 			var own recLeaf
-			var named bool
-			if own, named, err = ownLeaf(raw); err == nil {
-				if err = a.attribute(c.leaf, c.asset, atoms, own, named, func(l string) bool { return inList[l] }); err == nil {
+			var named, swapped bool
+			if own, named, swapped, err = inspectRecordExcluding(raw, reset); err == nil {
+				if err = a.attribute(c.leaf, c.asset, atoms, own, named, swapped, func(l string) bool { return inList[l] }); err == nil {
 					left--
 					continue
 				}
@@ -498,8 +533,7 @@ func (a *App) reconcileCoins(first []string) {
 			log.Printf("arca: coin %s not read (%d times so far, asked for again later): %s", c.leaf, n, msg)
 		}
 	}
-	a.db.Exec("INSERT INTO kv (key, value) VALUES ('arca_reconciled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		fmt.Sprintf("%d %d", now(), left))
+	saveUnread()
 }
 
 // reconciled says when the wallet's coins were last read, and how many it
@@ -527,7 +561,7 @@ func (a *App) reconciled() (at int64, unread int64) {
 //     moves to a coin read from the wallet that does pay it, or to none, and
 //     the coin pays the code its own leaf names, in the same write, so the
 //     one-coin-one-code guard never holds it unread.
-func (a *App) attribute(leaf, asset string, atoms int64, own recLeaf, named bool, unreadListed func(string) bool) error {
+func (a *App) attribute(leaf, asset string, atoms int64, own recLeaf, named, swapped bool, unreadListed func(string) bool) error {
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
@@ -595,8 +629,8 @@ func (a *App) attribute(leaf, asset string, atoms int64, own recLeaf, named bool
 			}
 		}
 	}
-	if _, err := tx.Exec("UPDATE arca_coins SET code_id = ?, counted = ?, read_at = ?, error = '', next_at = 0 WHERE leaf_id = ?",
-		id, counted, now(), leaf); err != nil {
+	if _, err := tx.Exec("UPDATE arca_coins SET code_id = ?, counted = ?, swap_provenance = ?, read_at = ?, error = '', next_at = 0 WHERE leaf_id = ?",
+		id, counted, swapped, now(), leaf); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1440,8 +1474,19 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 				switch {
 				case c.PaidAtoms%proofAtoms != want:
 					why = fail("received %s of %s, which does not end in your proof decimals .%s", amountText(c.PaidAtoms), short(c.PaidAsset), proofTag(user.ClaimCode))
-				case c.PaidAsset == a.cfg.PolicyAsset:
+				case strings.EqualFold(strings.TrimSpace(c.PaidAsset), a.cfg.PolicyAsset):
 					why = fail("paid in tSEQ: pay in the asset your swap got you")
+				case a.faucetAsset[strings.ToLower(strings.TrimSpace(c.PaidAsset))]:
+					var swapped int
+					if c.PaidLeaf != "" {
+						err := a.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = ?", c.PaidLeaf).Scan(&swapped)
+						if err != nil && err != sql.ErrNoRows {
+							return wait("Emissio could not check this payment's swap history just now")
+						}
+					}
+					if swapped == 0 {
+						why = fail("received %s of faucet asset %s without a swap in its record: swap in the Swap tab first, then send what you got to a new receive code", amountText(c.PaidAtoms), short(c.PaidAsset))
+					}
 				}
 				if why.Verdict == vFail {
 					if refusal == nil {
@@ -1573,8 +1618,7 @@ func (a *App) walletNote(userID int64, kind string) string {
 		case kind == "arca-pay-btc" && c.BtcSats > 0:
 			p += fmt.Sprintf(": %d sats at its Bitcoin part", c.BtcSats)
 		case c.PaidAt != 0:
-			var leaf string
-			a.db.QueryRow("SELECT paid_leaf FROM arca_codes WHERE id = ?", c.ID).Scan(&leaf)
+			leaf := c.PaidLeaf
 			switch {
 			case leaf == "" && c.PaidAsset == "":
 				p += fmt.Sprintf(": paid %s, its coin not found yet among the wallet's coins", when(c.PaidAt))
