@@ -42,7 +42,7 @@ func TestHistoryDoesNotShadowTheCode(t *testing.T) {
 	r := newArcaRig(t)
 	raw := realOf(t, "transfer", 1863)
 	in := &recReader{b: raw, pos: 3}
-	inner, _, _ := in.record(1)
+	inner, _, _, _ := in.record(1)
 	own, _, _ := ownLeaf(raw)
 	a := r.addCode("code", inner.Owner, inner.Nonce) // the code its history paid
 	c := r.addCode("swap", own.Owner, own.Nonce)     // the code it pays

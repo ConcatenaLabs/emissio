@@ -42,10 +42,10 @@ const (
 var errRecord = errors.New("not a coin record this reader knows")
 
 type recReader struct {
-	b       []byte
-	pos     int
-	v2      bool // format version 2: an exit flag after each input
-	swapped bool // a swap in this record or any of its inputs
+	b     []byte
+	pos   int
+	v2    bool // format version 2: an exit flag after each input
+	reset func(recLeaf) bool
 }
 
 func (r *recReader) take(n int) ([]byte, error) {
@@ -125,102 +125,110 @@ func ownLeaf(raw []byte) (l recLeaf, named bool, err error) {
 // inspectRecord reports the coin's own leaf and swap history only after
 // reading the complete record, including every input's record.
 func inspectRecord(raw []byte) (l recLeaf, named bool, swapped bool, err error) {
-	r := &recReader{b: raw}
+	return inspectRecordExcluding(raw, nil)
+}
+
+// inspectRecordExcluding ignores swap history through matching input leaves.
+// The paying coin's own leaf never triggers a reset.
+func inspectRecordExcluding(raw []byte, reset func(recLeaf) bool) (l recLeaf, named bool, swapped bool, err error) {
+	r := &recReader{b: raw, reset: reset}
 	v, err := r.u8()
 	if err != nil || (v != coinRecordVersion && v != coinRecordVersionExit) {
 		return recLeaf{}, false, false, errRecord
 	}
 	r.v2 = v == coinRecordVersionExit
-	own, _, err := r.record(0)
+	own, _, swapped, err := r.record(0)
 	if err != nil || r.pos != len(r.b) {
 		return recLeaf{}, false, false, errRecord
 	}
 	if own == nil {
-		return recLeaf{}, false, r.swapped, nil
+		return recLeaf{}, false, swapped, nil
 	}
-	return *own, true, r.swapped, nil
+	return *own, true, swapped, nil
 }
 
-// record reads one record and gives its own leaf, when it names one, and
-// its tag.
-func (r *recReader) record(depth int) (*recLeaf, int, error) {
+// record reads one record and returns its own leaf, tag and swap history.
+func (r *recReader) record(depth int) (*recLeaf, int, bool, error) {
 	if depth > recMaxHops {
-		return nil, 0, errRecord
+		return nil, 0, false, errRecord
 	}
 	tag, err := r.u8()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	l, err := r.body(tag, depth)
-	return l, tag, err
+	own, swapped, err := r.body(tag, depth)
+	if depth >= 1 && r.reset != nil && own != nil && r.reset(*own) {
+		swapped = false
+	}
+	return own, tag, swapped, err
 }
 
-func (r *recReader) body(tag, depth int) (*recLeaf, error) {
+func (r *recReader) body(tag, depth int) (*recLeaf, bool, error) {
 	switch tag {
 	case 0: // a round's leaf: u16 length, the leaf record, preimage, authorisations
 		n, err := r.u16()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		leaf, err := r.take(n)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.skip(32); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		k, err := r.u8()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.skip(k * (64 + 4)); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return innerLeaf(leaf)
+		own, err := innerLeaf(leaf)
+		return own, false, err
 	case 6: // an accumulator slot: u16 length, its record, preimage, signature, time
 		n, err := r.u16()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		slot, err := r.take(n)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.skip(32 + 64 + 4); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return innerLeaf(slot)
+		own, err := innerLeaf(slot)
+		return own, false, err
 	case 2: // a board: u16 length, its record
 		n, err := r.u16()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		board, err := r.take(n)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return innerLeaf(board)
+		own, err := innerLeaf(board)
+		return own, false, err
 	case 1, 3, 5, 7, 8, 9, 10: // a transfer
-		if err := r.inputs(depth); err != nil {
-			return nil, err
+		inputSwapped, err := r.inputs(depth)
+		if err != nil {
+			return nil, false, err
 		}
 		m, multiAsset, err := r.outputs(recMaxOutputs)
 		if err != nil {
-			return nil, err
-		}
-		// An atomic trade pays both assets in one transfer.
-		if multiAsset {
-			r.swapped = true
+			return nil, false, err
 		}
 		if idx, err := r.u8(); err != nil || idx >= m {
-			return nil, errRecord
+			return nil, false, errRecord
 		}
 		kn, err := r.take(64) // owner, owner nonce
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if err := r.skip(32 + 2); err != nil { // creator nonce, exit delay
-			return nil, err
+			return nil, false, err
 		}
 		switch tag {
 		case 3: // htlc-1: direction, payment hash, timeout, operator delay
@@ -244,51 +252,51 @@ func (r *recReader) body(tag, depth int) (*recLeaf, error) {
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &recLeaf{hex.EncodeToString(kn[:32]), hex.EncodeToString(kn[32:])}, nil
+		// An atomic trade pays both assets in one transfer.
+		return &recLeaf{hex.EncodeToString(kn[:32]), hex.EncodeToString(kn[32:])}, multiAsset || inputSwapped, nil
 	case 4: // a fill of an order
-		r.swapped = true
-		if _, _, err := r.record(depth + 1); err != nil {
-			return nil, err
+		if _, _, _, err := r.record(depth + 1); err != nil {
+			return nil, false, err
 		}
 		if err := r.skip(64 + 1); err != nil { // signature, partial
-			return nil, err
+			return nil, false, err
 		}
-		if err := r.inputs(depth); err != nil {
-			return nil, err
+		if _, err := r.inputs(depth); err != nil {
+			return nil, false, err
 		}
 		m, _, err := r.outputs(recMaxFillOutputs)
 		if err != nil || m < 2 {
-			return nil, errRecord
+			return nil, false, errRecord
 		}
 		if idx, err := r.u8(); err != nil || idx >= m {
-			return nil, errRecord
+			return nil, false, errRecord
 		}
 		kind, err := r.u8()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		switch kind {
 		case 0, 1: // credited back to the maker, or the order's rest: a nonce, the maker's key
 			n, err := r.take(32)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			return &recLeaf{Nonce: hex.EncodeToString(n)}, nil
+			return &recLeaf{Nonce: hex.EncodeToString(n)}, true, nil
 		case 2: // the taker's new leaf
 			kn, err := r.take(64)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if err := r.skip(32 + 2); err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			return &recLeaf{hex.EncodeToString(kn[:32]), hex.EncodeToString(kn[32:])}, nil
+			return &recLeaf{hex.EncodeToString(kn[:32]), hex.EncodeToString(kn[32:])}, true, nil
 		}
-		return nil, errRecord
+		return nil, false, errRecord
 	}
-	return nil, errRecord
+	return nil, false, errRecord
 }
 
 // innerLeaf reads the owner and nonce of a batch leaf, a board or an
@@ -305,41 +313,43 @@ func innerLeaf(rec []byte) (*recLeaf, error) {
 // inputs reads a transfer's inputs: each a full record, its checkpoint
 // value and four signatures, in version 2 an exit flag, and for an htlc-2
 // coin how it is spent (a claim with its preimage, or a refund).
-func (r *recReader) inputs(depth int) error {
+func (r *recReader) inputs(depth int) (bool, error) {
 	n, err := r.u8()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n == 0 || n > recMaxInputs {
-		return errRecord
+		return false, errRecord
 	}
+	var swapped bool
 	for i := 0; i < n; i++ {
-		_, tag, err := r.record(depth + 1)
+		_, tag, inputSwapped, err := r.record(depth + 1)
 		if err != nil {
-			return err
+			return false, err
 		}
+		swapped = swapped || inputSwapped
 		if err := r.skip(8 + 4*64); err != nil {
-			return err
+			return false, err
 		}
 		if r.v2 {
 			if f, err := r.u8(); err != nil || f > 1 {
-				return errRecord
+				return false, errRecord
 			}
 		}
 		if tag == 10 {
 			switch f, err := r.u8(); {
 			case err != nil:
-				return err
+				return false, err
 			case f == 0:
 				if err := r.skip(32); err != nil {
-					return err
+					return false, err
 				}
 			case f != 1:
-				return errRecord
+				return false, errRecord
 			}
 		}
 	}
-	return nil
+	return swapped, nil
 }
 
 // outputs compares asset IDs of positive outputs within a single transfer or fill.

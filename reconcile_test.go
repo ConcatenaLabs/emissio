@@ -196,6 +196,65 @@ func TestReconcileSwapProvenance(t *testing.T) {
 	}
 }
 
+func TestReconcileResetsEmissioPayoutProvenance(t *testing.T) {
+	r := newArcaRig(t)
+	if _, err := r.app.db.Exec("INSERT INTO users (id, email, pass_hash, claim_code, created_at) VALUES (2, 'next@x.io', '', 'c0ffee0002', 0)"); err != nil {
+		t.Fatal(err)
+	}
+	first := r.addCode("swap", strings.ToUpper(randHex(32)), strings.ToUpper(randHex(32)))
+	owner, nonce := randHex(32), randHex(32)
+	if _, err := r.app.db.Exec(`INSERT INTO arca_codes (user_id, purpose, request, owner, owner_nonce, created_at)
+		VALUES (2, 'swap', 'arca:01', ?, ?, ?)`, owner, nonce, now()); err != nil {
+		t.Fatal(err)
+	}
+
+	const asset = testnetUSDXAsset
+	trade := synthTransfer(t, nil, randHex(32), randHex(32), nil, asset, testnetPolicyAsset)
+	earlier := synthTransfer(t, trade[1:], first.Owner, first.OwnerNonce, nil, asset)
+	payout := synthTransfer(t, earlier[1:], randHex(32), randHex(32), nil, asset)
+	returned := synthTransfer(t, payout[1:], owner, nonce, nil, asset)
+	check := func(id int64, leaf string, raw []byte, want int, wantVerdict verdict) {
+		t.Helper()
+		user, err := getUserByID(r.app.db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.coinWithRecord(leaf, asset, "1"+proofTag(user.ClaimCode), hex.EncodeToString(raw))
+		r.app.reconcileCoins(nil)
+		if paid := r.app.codeOf(id, "swap"); paid == nil || paid.PaidLeaf != leaf {
+			t.Fatalf("wrong payment for user %d: %+v", id, paid)
+		}
+		var got int
+		if err := r.app.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = ? AND read_at != 0", leaf).Scan(&got); err != nil || got != want {
+			t.Errorf("%s swap_provenance = %d, want %d, err = %v", leaf, got, want, err)
+		}
+		if res := r.app.arcaCheck("arca-swap", user); res.Verdict != wantVerdict {
+			t.Errorf("%s swap verdict = %v, want %v: %s", leaf, res.Verdict, wantVerdict, res.Note)
+		}
+	}
+	check(1, "earlier", earlier, 1, vPass)
+	check(2, "returned", returned, 0, vFail)
+}
+
+func TestReconcileRetriesMissingCodeLeaves(t *testing.T) {
+	r := newArcaRig(t)
+	r.coin("pending", "1000", nil)
+	if _, err := r.app.db.Exec("ALTER TABLE arca_codes RENAME COLUMN owner_nonce TO unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	r.app.reconcileCoins([]string{"pending"})
+	if _, unread := r.app.reconciled(); unread != 1 || r.calls("record") != 0 {
+		t.Fatal("the coin should stay unread until code leaves are available")
+	}
+	if _, err := r.app.db.Exec("ALTER TABLE arca_codes RENAME COLUMN unavailable TO owner_nonce"); err != nil {
+		t.Fatal(err)
+	}
+	r.app.reconcileCoins(nil)
+	if _, unread := r.app.reconciled(); unread != 0 || r.calls("record") != 1 {
+		t.Fatal("the next follow did not read the pending coin")
+	}
+}
+
 // A payment another command accepted, never in the follower's own sync, is
 // matched on the next follow, across a restart, and its waiting submission
 // is credited once.

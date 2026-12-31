@@ -387,6 +387,25 @@ func (a *App) owedNow(first []string) bool {
 	return n > 0
 }
 
+// codeLeaves includes paid codes because Emissio can spend their coins
+// in later payouts. Close the rows before attribution needs the connection.
+func (a *App) codeLeaves() (map[recLeaf]bool, error) {
+	rows, err := a.db.Query("SELECT owner, owner_nonce FROM arca_codes")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	leaves := make(map[recLeaf]bool)
+	for rows.Next() {
+		var owner, nonce string
+		if err := rows.Scan(&owner, &nonce); err != nil {
+			return nil, err
+		}
+		leaves[recLeaf{strings.ToLower(owner), strings.ToLower(nonce)}] = true
+	}
+	return leaves, rows.Err()
+}
+
 // reconcileCoins matches the wallet's coins not read before to the codes
 // they pay. first are the coins this follow's own sync accepted.
 func (a *App) reconcileCoins(first []string) {
@@ -464,6 +483,20 @@ func (a *App) reconcileCoins(first []string) {
 		add(unread[i])
 	}
 	left := len(unread)
+	saveUnread := func() {
+		a.db.Exec("INSERT INTO kv (key, value) VALUES ('arca_reconciled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+			fmt.Sprintf("%d %d", now(), left))
+	}
+	var emissioLeaves map[recLeaf]bool
+	if len(batch) > 0 {
+		emissioLeaves, err = a.codeLeaves()
+		if err != nil {
+			log.Printf("arca: reading code leaves: %v", err)
+			saveUnread() // Retry next follow even if no codes are open.
+			return
+		}
+	}
+	reset := func(l recLeaf) bool { return emissioLeaves[l] }
 	for _, c := range batch {
 		atoms, _ := strconv.ParseInt(c.value, 10, 64)
 		a.db.Exec("INSERT OR IGNORE INTO arca_coins (leaf_id, asset, atoms, seen_at) VALUES (?,?,?,?)", c.leaf, c.asset, atoms, now())
@@ -480,7 +513,7 @@ func (a *App) reconcileCoins(first []string) {
 		if err == nil {
 			var own recLeaf
 			var named, swapped bool
-			if own, named, swapped, err = inspectRecord(raw); err == nil {
+			if own, named, swapped, err = inspectRecordExcluding(raw, reset); err == nil {
 				if err = a.attribute(c.leaf, c.asset, atoms, own, named, swapped, func(l string) bool { return inList[l] }); err == nil {
 					left--
 					continue
@@ -499,8 +532,7 @@ func (a *App) reconcileCoins(first []string) {
 			log.Printf("arca: coin %s not read (%d times so far, asked for again later): %s", c.leaf, n, msg)
 		}
 	}
-	a.db.Exec("INSERT INTO kv (key, value) VALUES ('arca_reconciled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		fmt.Sprintf("%d %d", now(), left))
+	saveUnread()
 }
 
 // reconciled says when the wallet's coins were last read, and how many it

@@ -172,6 +172,49 @@ func TestInspectRecordSwapHistory(t *testing.T) {
 	}
 }
 
+func TestInspectRecordExcluding(t *testing.T) {
+	paying := recLeaf{randHex(32), randHex(32)}
+	earlier := recLeaf{randHex(32), randHex(32)}
+	asset, other := randHex(32), randHex(32)
+	trade := synthTransfer(t, nil, randHex(32), randHex(32), nil, asset, other)
+	fill := realOf(t, "fill", 1626)
+	taker, named, err := ownLeaf(fill)
+	if err != nil || !named || taker.Owner == "" {
+		t.Fatal("expected a fill with a taker leaf")
+	}
+	payment := func(input []byte) []byte {
+		return synthTransfer(t, input[1:], paying.Owner, paying.Nonce, nil, asset)
+	}
+	received := synthTransfer(t, trade[1:], earlier.Owner, earlier.Nonce, nil, asset)
+	fromFill := synthTransfer(t, fill[1:], earlier.Owner, earlier.Nonce, nil, asset)
+	// Put a separate swap before the input whose history is excluded.
+	both := slices.Concat([]byte{coinRecordVersion, 1, 2}, trade[1:], make([]byte, 8+4*64), payment(received)[3:])
+	for _, tc := range []struct {
+		name  string
+		raw   []byte
+		reset recLeaf
+		want  bool
+	}{
+		{"paying leaf", payment(received), paying, true},
+		{"earlier payment after trade", payment(received), earlier, false},
+		{"earlier payment after fill", payment(fromFill), earlier, false},
+		{"fill paid directly", payment(fill), taker, false},
+		{"independent input", both, earlier, true},
+		{"new trade", synthTransfer(t, received[1:], paying.Owner, paying.Nonce, nil, asset, other), earlier, true},
+	} {
+		own, named, swapped, err := inspectRecordExcluding(tc.raw, func(l recLeaf) bool { return l == tc.reset })
+		if err != nil || !named || own != paying || swapped != tc.want {
+			t.Errorf("%s: leaf = %+v, named = %v, swapped = %v, err = %v", tc.name, own, named, swapped, err)
+		}
+	}
+	raw := payment(received)
+	for _, bad := range [][]byte{raw[:len(raw)-1], append(raw, 0), payment(received[:len(received)-1])} {
+		if _, _, _, err := inspectRecordExcluding(bad, func(l recLeaf) bool { return l == earlier }); err != errRecord {
+			t.Errorf("damaged record: err = %v", err)
+		}
+	}
+}
+
 // Every vector is read as the arca library reads it: the owner and nonce
 // the library's own CoinRecord::owner names (at 1bc38878d2, the version on
 // the server, and at master, as the fixture records), for boards and
@@ -199,7 +242,7 @@ func TestOwnLeafOfRealRecords(t *testing.T) {
 	// another transfer names its own leaf, not its input's.
 	raw := realOf(t, "transfer", 1863)
 	in := &recReader{b: raw, pos: 3}
-	inner, tag, err := in.record(1)
+	inner, tag, _, err := in.record(1)
 	if err != nil || tag != 1 || inner == nil {
 		t.Fatalf("the input transfer: %v %d", err, tag)
 	}
