@@ -205,7 +205,7 @@ func TestInvoicePaidLater(t *testing.T) {
 	if m := post("/tasks/web-wallet-invoice/wallet", url.Values{"renew": {"1"}}); !strings.Contains(m, "has not paid") {
 		t.Fatalf("early renewal: %q", m)
 	}
-	b, _ := json.Marshal(map[string]any{strings.Repeat("ef", 32): map[string]string{"state": "paid"}})
+	b, _ := json.Marshal(map[string]any{strings.Repeat("EF", 32): map[string]string{"state": "paid"}})
 	os.WriteFile(filepath.Join(dir, "payments.json"), b, 0o600)
 	app.followArca()
 	app.followInvoices()

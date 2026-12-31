@@ -493,6 +493,107 @@ func TestFollowArkHistory(t *testing.T) {
 	assertNoBitcoinCalls()
 }
 
+func TestFollowBitcoinInvoices(t *testing.T) {
+	hash := strings.Repeat("ef", 32)
+	for _, status := range []string{"successful", "failed", "canceled"} {
+		t.Run(status, func(t *testing.T) {
+			r := newBegunRig(t)
+			id := r.addSend("invoice", btcInvoice, "btc", 10000, "pending", hash, now())
+			poll := func(status string) {
+				r.walletFile("btc-history.json", "["+btcMovementFor(strings.ToUpper(btcInvoice), status, hash, 10000)+"]")
+				r.app.followInvoices()
+			}
+			poll("pending")
+			r.checkSend(id, "pending", hash)
+			if r.app.codeOf(1, "invoice") != nil {
+				t.Fatal("return code issued before settlement")
+			}
+			poll(status)
+			if status == "successful" {
+				r.checkSend(id, "paid", hash)
+				if c := r.app.codeOf(1, "invoice"); c == nil || c.Ark == "" {
+					t.Fatal("missing Bitcoin return address")
+				}
+			} else {
+				r.checkSend(id, "released", hash)
+				if r.app.codeOf(1, "invoice") != nil {
+					t.Fatal("return code issued for a failed payment")
+				}
+			}
+			calls := r.calls("bitcoin")
+			r.app.followInvoices()
+			if r.calls("bitcoin") != calls {
+				t.Fatal("followed a closed Bitcoin invoice")
+			}
+		})
+	}
+}
+
+func TestFollowBitcoinInvoiceClaims(t *testing.T) {
+	r := newBegunRig(t)
+	hash := strings.Repeat("ab", 32)
+	r.addSend("invoice", "original", "btc", 42, "paid", hash, now())
+	claimed := r.addSend("invoice", "another", "btc", 42, "paying", "", now())
+	legacy := r.addSend("invoice", "legacy", "btc", 42, "unknown", "", now())
+	other := strings.Repeat("cd", 32)
+	r.walletFile("btc-history.json", "["+btcMovement("another", "successful", strings.ToUpper(hash))+","+btcMovement("legacy", "successful", other)+"]")
+	r.app.followInvoices()
+	r.checkSend(claimed, "paying", "")
+	r.checkSend(legacy, "paid", other)
+}
+
+func TestFollowArkSplitInvoiceReturn(t *testing.T) {
+	r := newBegunRig(t)
+	r.addSend("invoice", "inv", "btc", 1000, "paid", "", now())
+	if _, err := r.app.db.Exec(`INSERT INTO arca_codes(user_id,purpose,request,owner,owner_nonce,ark_address,created_at)
+		VALUES (1,'invoice','','','','return',?), (1,'btc','','','','regular',?)`, now(), now()); err != nil {
+		t.Fatal(err)
+	}
+	const dust = `{"status":"successful","received_on":[{"destination":{"value":"return"},"amount_sat":1},{"destination":{"value":"regular"},"amount_sat":1}]}`
+	const rest = `{"status":"successful","received_on":[{"destination":{"value":"return"},"amount_sat":999},{"destination":{"value":"regular"},"amount_sat":999}]}`
+	poll := func(history string, want int64, wantVerdict verdict) {
+		t.Helper()
+		r.walletFile("btc-history.json", "["+history+"]")
+		r.app.followArk()
+		if got := r.app.codeOf(1, "invoice").BtcSats; got != want {
+			t.Fatalf("invoice total %d, want %d", got, want)
+		}
+		if got := r.app.codeOf(1, "btc").BtcSats; got != 1 {
+			t.Fatalf("regular Bitcoin code total %d, want 1", got)
+		}
+		if got := r.app.arcaCheck("arca-invoice", &User{ID: 1}); got.Verdict != wantVerdict {
+			t.Fatalf("invoice check: %+v, want %v", got, wantVerdict)
+		}
+	}
+	poll(dust, 1, vFail)
+	poll(dust+","+rest, 1000, vPass)
+	poll(dust, 1000, vPass)
+}
+
+func TestInvoiceRenewalAfterPayment(t *testing.T) {
+	r := newBegunRig(t)
+	at := now()
+	r.addSend("invoice", "inv", "btc", 42, "paid", "", at)
+	check := func(renew bool, from int64) {
+		t.Helper()
+		v := r.app.arcaViewFor(&User{ID: 1}, &Task{CheckKind: "arca-invoice"})
+		if v.Code != "" || v.Renew != renew || v.RenewAt != from {
+			t.Fatalf("want hidden code, renew %v from %d, got %+v", renew, from, v)
+		}
+	}
+	check(true, 0)
+	for i := 1; i <= codesPerDay; i++ {
+		if _, err := r.app.db.Exec(`INSERT INTO arca_codes(user_id,purpose,request,owner,owner_nonce,created_at)
+			VALUES (1,'invoice','arca:00','','',?)`, at-60); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			check(false, at-60+codeRenewAfter)
+		}
+	}
+	check(false, at-60+86400)
+}
+
 func TestInvoicePayeesAndReplay(t *testing.T) {
 	for name, inv := range map[string]string{"named": namedInvoice, "recovered": btcInvoice} {
 		t.Run(name, func(t *testing.T) {

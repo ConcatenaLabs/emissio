@@ -692,8 +692,8 @@ func (a *App) attribute(leaf, asset string, atoms int64, own recLeaf, named, swa
 func (a *App) followArk() {
 	// Renewal does not expire an Ark address. Keep the latest code even when
 	// old (it is still displayed), plus replaced codes for a 30-day grace period.
-	rows, err := a.db.Query(`SELECT c.id, c.ark_address FROM arca_codes c
-		WHERE c.purpose IN ('btc', 'invoice') AND c.ark_address != '' AND c.btc_sats = 0
+	rows, err := a.db.Query(`SELECT c.id, c.ark_address, c.btc_sats FROM arca_codes c
+		WHERE ((c.purpose = 'btc' AND c.btc_sats = 0) OR c.purpose = 'invoice') AND c.ark_address != ''
 		AND (c.created_at >= ? OR NOT EXISTS (
 			SELECT 1 FROM arca_codes newer WHERE newer.user_id = c.user_id
 			AND newer.purpose = c.purpose AND newer.id > c.id))
@@ -703,15 +703,18 @@ func (a *App) followArk() {
 	if err != nil {
 		return
 	}
-	opens := make(map[string][]int64)
+	type openCode struct {
+		id, btcSats int64
+	}
+	opens := make(map[string][]openCode)
 	for rows.Next() {
-		var id int64
+		var c openCode
 		var addr string
-		if err := rows.Scan(&id, &addr); err != nil {
+		if err := rows.Scan(&c.id, &addr, &c.btcSats); err != nil {
 			rows.Close()
 			return
 		}
-		opens[addr] = append(opens[addr], id)
+		opens[addr] = append(opens[addr], c)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -743,20 +746,17 @@ func (a *App) followArk() {
 		}
 	}
 	for addr, sats := range totals {
-		if sats > 0 {
-			for _, id := range opens[addr] {
-				a.db.Exec("UPDATE arca_codes SET btc_sats = ? WHERE id = ? AND btc_sats = 0", sats, id)
+		for _, c := range opens[addr] {
+			if sats > c.btcSats {
+				a.db.Exec("UPDATE arca_codes SET btc_sats = ? WHERE id = ? AND btc_sats < ?", sats, c.id, sats)
 			}
 		}
 	}
 }
 
-// followInvoices brings the state of each invoice payment in a Sequentia
-// asset still under way up to date: the wallet's own record of it, which
-// `sync` moves on. A payment the receiving wallet has not taken yet answers
-// `paying` when it is made, and the invoice task's check reads the state
-// recorded here.
+// followInvoices checks accepted payments that have yet to settle.
 func (a *App) followInvoices() {
+	a.followBitcoinInvoices()
 	rows, err := a.db.Query(`SELECT user_id, id, ref FROM arca_sends WHERE purpose = 'invoice' AND asset != 'btc' AND ref != ''
 		AND `+activeSend+` AND state NOT IN ('begun', 'paid') AND created_at > ?`, now()-7*24*3600)
 	if err != nil {
@@ -776,21 +776,80 @@ func (a *App) followInvoices() {
 	if len(opens) == 0 {
 		return
 	}
-	var pays map[string]struct {
+	type payment struct {
 		State string `json:"state"`
 	}
+	var pays map[string]payment
 	if err := a.arca(time.Minute, &pays, "lightning", "payments"); err != nil {
 		log.Printf("arca: lightning payments: %v", err)
 		return
 	}
+	paysLower := make(map[string]payment, len(pays))
+	for k, v := range pays {
+		paysLower[strings.ToLower(k)] = v
+	}
 	for _, o := range opens {
-		if p, ok := pays[o.hash]; ok && p.State != "" {
+		if p, ok := paysLower[strings.ToLower(o.hash)]; ok && p.State != "" {
 			res, err := a.db.Exec("UPDATE arca_sends SET state = ? WHERE id = ? AND state != 'released'", p.State, o.id)
 			if err != nil || p.State != "paid" {
 				continue
 			}
 			if n, err := res.RowsAffected(); err == nil && n == 1 {
 				a.ensureInvoiceCode(o.uid)
+			}
+		}
+	}
+}
+
+func (a *App) followBitcoinInvoices() {
+	rows, err := a.db.Query(`SELECT user_id, id, target, atoms, ref, state FROM arca_sends WHERE purpose = 'invoice' AND asset = 'btc'
+		AND `+activeSend+` AND state NOT IN ('begun', 'paid') AND created_at > ?`, now()-7*24*3600)
+	if err != nil {
+		return
+	}
+	type open struct {
+		uid, id, atoms     int64
+		target, ref, state string
+	}
+	var opens []open
+	for rows.Next() {
+		var o open
+		if err := rows.Scan(&o.uid, &o.id, &o.target, &o.atoms, &o.ref, &o.state); err != nil {
+			rows.Close()
+			return
+		}
+		opens = append(opens, o)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(opens) == 0 {
+		return
+	}
+	var moves []bitcoinMovement
+	if err := a.arca(5*time.Minute, &moves, "bitcoin", "--quiet", "history"); err != nil {
+		log.Printf("arca: bitcoin history: %v", err)
+		return
+	}
+	for _, o := range opens {
+		result := bitcoinInvoiceOutcome(moves, o.target, o.atoms)
+		switch {
+		case result.paid && result.ref != "":
+			if o.ref != "" && !strings.EqualFold(o.ref, result.ref) {
+				continue
+			}
+			res, err := a.db.Exec(`UPDATE arca_sends SET state='paid', ref=?
+				WHERE id=? AND state=? AND `+activeSend+` AND NOT EXISTS (`+invoiceClaim+`)`,
+				result.ref, o.id, o.state, o.id, result.ref, o.target, o.id)
+			if err != nil {
+				log.Printf("arca: settle Bitcoin invoice %d: %v", o.id, err)
+				continue
+			}
+			if n, err := res.RowsAffected(); err == nil && n == 1 {
+				a.ensureInvoiceCode(o.uid)
+			}
+		case result.failed:
+			if _, err := a.db.Exec(`UPDATE arca_sends SET state='released' WHERE id=? AND state=? AND `+activeSend, o.id, o.state); err != nil {
+				log.Printf("arca: release Bitcoin invoice %d: %v", o.id, err)
 			}
 		}
 	}
@@ -1675,6 +1734,7 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 		v.InvoicePending = purpose == "invoice" && send.State != "paid"
 	}
 	c := a.codeOf(user.ID, purpose)
+	orig := c
 	if purpose == "invoice" && (v.InvoicePending || (c != nil && c.CreatedAt < v.SentAt)) {
 		c = nil
 	}
@@ -1684,7 +1744,7 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 		v.Renew, v.RenewAt = a.renewable(user.ID, purpose, c)
 	} else if purpose == "invoice" && v.Sent && !v.InvoicePending {
 		// Code generation may have been interrupted after payment.
-		v.Renew = true
+		v.Renew, v.RenewAt = a.renewable(user.ID, purpose, orig)
 	}
 	if v.Linked && v.Available {
 		res := a.arcaCheck(task.CheckKind, user)
