@@ -415,7 +415,7 @@ The check is automatic: the bridge's own records show your transaction at that r
 - Start the node with -uacomment=emissio-{CODE} (your account code) and -addnode=159.195.15.140:18444, and keep it running while you submit.
 - In the notes, paste the checksum you computed.
 
-The check is automatic: the checksum must match a file on the download page, and the public node must see your node, announcing your code, running that release.`,
+Emissio checks the published checksum and the exact version your node announces. Use only your account code. Keep the node connected for at least 10 minutes with both synced headers and blocks within 32 blocks of the public tip. Emissio checks network and witness services, header requests and other protocol messages. The public node must receive more bytes from your node between two observations of the same connection. A reviewer checks addresses used by another account.`,
 	},
 	{
 		slug: "own-bitcoin-node", title: "Validate anchors with your own Bitcoin node", category: "Infrastructure", surface: "core", check: "own-bitcoin-node",
@@ -425,21 +425,21 @@ The check is automatic: the checksum must match a file on the download page, and
 - Install Bitcoin Core (bitcoincore.org) and run it with -testnet4 -uacomment=emissio-{CODE} -addnode=159.195.15.140:48333. Let it sync.
 - Point Sequentia Core at it, in its configuration or on the command line: mainchainrpchost=127.0.0.1, mainchainrpcport=48332 and mainchainrpccookiefile=<your Bitcoin data directory>/testnet4/.cookie. Start it with -uacomment=emissio-{CODE} -addnode=159.195.15.140:18444 too, on the same machine or the same internet address.
 - Check it: sequentia-cli getanchorstatus shows validateanchor true and anchorstatus ok.
-- Submit once both are running. The check passes when both nodes have been connected for a quarter of an hour, and until then Emissio keeps checking by itself: leave both running. If your node reports a problem, paste the output of sequentia-cli getanchorstatus in the notes and the check tells you what is wrong.
+- Keep both nodes synced and connected for at least 10 minutes. Each must announce only your code, WITNESS and either NETWORK or NETWORK_LIMITED.
 
-The check sees a synced Bitcoin node announcing your code, connected to the public one for ten minutes, from the same address as your Sequentia node, and that this address has not called the shared endpoint for 15 minutes; it cannot see your nodes' settings. An address counts for one account only.`,
+Emissio checks for two consecutive Bitcoin observations, Sequentia header requests and other protocol messages, and 15 minutes without a call to the shared endpoint from your address. The public Sequentia node must see both synced headers and blocks within 32 blocks of its tip and receive more bytes from your node between two observations of the same connection. Different addresses or an address used by another account go to review. Emissio cannot see your settings. Paste getanchorstatus in the notes for help diagnosing problems.`,
 	},
 	{
 		slug: "build-from-source", title: "Build Sequentia Core from source", category: "Infrastructure", surface: "core", check: "build-from-source",
 		reward: 30, cap: 500, needsTxid: false, sort: 630, needs: []string{"install-release"},
-		body: `Build the node from the source repository on your own machine and prove it by what the build announces to the network.
+		body: `Build the node on your own machine and submit your build notes for review.
 
-- Before building github.com/ConcatenaLabs/Sequentia, open src/clientversion.cpp and change the client name from "Sequentia Core" to "Emissio-{CODE}" (your account code). A release binary can add a comment to its user agent, but only a rebuild can change the name itself, so the name is the proof.
+- Before building github.com/ConcatenaLabs/Sequentia, open src/clientversion.cpp and change the client name from "Sequentia Core" to "Emissio-{CODE}" (your account code). Use only this account code. A user-agent comment alone does not qualify.
 - Build sequentiad and sequentia-cli (the desktop wallet is optional) following the repository's build documentation.
 - Run your build on the testnet with -addnode=159.195.15.140:18444 so it connects to the public node, and submit this task while it is running.
 - In the notes, give your operating system and version, and anything in the build instructions that was wrong or missing.
 
-The check is automatic: the public node's peer list must show a peer announcing /Emissio-{CODE}:...`,
+Keep the node connected for at least 10 minutes with both synced headers and blocks within 32 blocks of the public tip. Emissio checks the client name, witness and network services, header requests and other protocol messages. The public node must receive more bytes from your node between two observations of the same connection. A reviewer checks your build notes and any shared address. The client name alone cannot prove a local build.`,
 	},
 	{
 		slug: "run-node", title: "Run a full node for a week", category: "Infrastructure", surface: "core", check: "run-node",
@@ -449,10 +449,10 @@ The check is automatic: the public node's peer list must show a peer announcing 
 Full-node sovereignty is a core Sequentia principle: block producers cannot force rule changes on nodes that validate everything themselves.
 
 - Run a full node with -uacomment=emissio-{CODE} (your account code, which the node announces to its peers) and -addnode=159.195.15.140:18444 so it stays connected to the public node.
-- Keep it running for a week. The public node records every ten minutes which nodes announcing an Emissio code are connected.
+- Keep it running for a week. Every ten minutes Emissio counts synced peers announcing only your code, with witness and network services, header requests and other protocol messages. Both synced headers and blocks must be within 32 blocks of the public tip. Sightings count once the public node has received additional bytes from your node since the first observation of that connection.
 - After seven days, submit this task.
 
-The check is automatic: it counts the ten-minute slots of the last week in which your node was seen; a week's span with at least 80% of slots present passes.`,
+Your sightings must span at least 6.5 days and cover at least 80% of the last week's ten-minute slots. If another account has used your latest node address, a reviewer decides.`,
 	},
 	{
 		slug: "stake", title: "Stake tSEQ", category: "Staking", surface: "webwallet", check: "stake",

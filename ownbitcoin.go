@@ -12,8 +12,11 @@ package main
 //     minutes, and the same connection is in two successive peer lists. The
 //     lists are written every minute by a timer on the box to a file Emissio
 //     reads (EMISSIO_BTC_PEERS), each carrying the one before it on;
-//   - the public Sequentia node has a peer announcing the code from the same
-//     address;
+//   - the public Sequentia node sees a synced peer announcing the code
+//     from the same address, exchanging messages beyond the handshake and
+//     connected for ten minutes. The public node must receive more bytes
+//     from that peer between observations. Both peers advertise witness
+//     and network service (full or limited);
 //   - the shared Bitcoin endpoint, which a testnet node uses unless told
 //     otherwise, has had no call from that address for the quiet interval,
 //     by its record of each address's last call (EMISSIO_ANCHOR_SEEN,
@@ -217,16 +220,19 @@ func btcPeerVerdict(p btcPeer, code string, now time.Time) (string, int) {
 	if codes := agentCodes(p.Subver); len(codes) > 1 {
 		return fmt.Sprintf("your Bitcoin node announces several account codes (%s): announce only yours, with one -uacomment=emissio-%s", p.Subver, code), 0
 	}
+	if !hasRequiredServices(p.Services) {
+		return "your Bitcoin node must advertise WITNESS and either NETWORK or NETWORK_LIMITED", 1
+	}
 	if p.BestHeaders < p.FirstHeight-btcSyncSlack || p.BestBlocks < p.FirstHeight-btcSyncSlack {
-		return fmt.Sprintf("your Bitcoin node is seen (%s), but the public Bitcoin node does not count it as synced: on this connection its highest observed headers are %d and blocks are %d, and its own height was %d when the connection was first listed. Let your node finish syncing. If the public node does not learn its updated heights, reconnect after syncing and wait %d minutes", p.Subver, p.BestHeaders, p.BestBlocks, p.FirstHeight, int(btcMinConn.Minutes())), 1
+		return fmt.Sprintf("your Bitcoin node is seen (%s), but the public Bitcoin node does not count it as synced: on this connection its highest observed headers are %d and blocks are %d, and its own height was %d when the connection was first listed. Let your node finish syncing. If the public node does not learn its updated heights, reconnect after syncing and wait %d minutes", p.Subver, p.BestHeaders, p.BestBlocks, p.FirstHeight, int(btcMinConn.Minutes())), 2
 	}
 	if up := now.Sub(time.Unix(p.Conntime, 0)); up < btcMinConn {
-		return fmt.Sprintf("your Bitcoin node is seen (%s), connected %s ago: the check wants one connection of %d minutes. Keep it running: it can pass in %s", p.Subver, up.Round(time.Second), int(btcMinConn.Minutes()), minutesUntil(btcMinConn-up)), 2
+		return fmt.Sprintf("your Bitcoin node is seen (%s), connected %s ago: the check wants one connection of %d minutes. Keep it running: it can pass in %s", p.Subver, up.Round(time.Second), int(btcMinConn.Minutes()), minutesUntil(btcMinConn-up)), 3
 	}
 	if p.Listed < 2 {
-		return fmt.Sprintf("your Bitcoin node is seen (%s), but the server peer list history for this connection has recently started or restarted and contains only one observation. Submit again in two minutes, after the next collection", p.Subver), 3
+		return fmt.Sprintf("your Bitcoin node is seen (%s), but the server peer list history for this connection has recently started or restarted and contains only one observation. Submit again in two minutes, after the next collection", p.Subver), 4
 	}
-	return "", 4
+	return "", 5
 }
 
 func (a *App) ownBitcoinCheck(notes string, user *User, now time.Time) checkResult {
@@ -279,28 +285,37 @@ func (a *App) ownBitcoinObserved(user *User, now time.Time) checkResult {
 	}
 	btcHost, btcAgent := peerHost(btc.Addr), btc.Subver
 	// 2. The tester's Sequentia node, from the same address.
-	ps, err := a.peers()
-	if err != nil {
-		return unavailable("Bitcoin node seen (%s); public Sequentia node unreachable, manual review", btcAgent)
+	ps, tip, res := a.seqPeersFor(code)
+	if res.Verdict != vPass {
+		return res
 	}
-	seqHost := ""
+	if len(ps) == 0 {
+		return wait("your Bitcoin node is seen (%s), but no Sequentia node announcing emissio-%s is connected to the public node yet: run it with -uacomment=emissio-%s -addnode=159.195.15.140:18444", btcAgent, code, code)
+	}
+	matched := false
 	for _, p := range ps {
-		if !announces(p.Subver, code) {
+		if peerHost(p.Addr) != btcHost {
 			continue
 		}
-		if len(agentCodes(p.Subver)) > 1 {
-			return firmFail("your Sequentia node announces several account codes (%s): announce only yours, with one -uacomment=emissio-%s", p.Subver, code)
+		matched = true
+		if reason, ok := seqPeerQuality(p, tip); !ok {
+			res = wait("%s", reason)
+			continue
 		}
-		seqHost = peerHost(p.Addr)
-		if seqHost == btcHost {
+		if err := a.observePeer(code, p, now.Unix()); err != nil {
+			return unavailable("could not record the Sequentia peer observation")
+		}
+		res = a.seqPeerSustained(code, p, now)
+		if res.Verdict != vWait {
 			break
 		}
 	}
-	if seqHost == "" {
-		return wait("your Bitcoin node is seen (%s), but no Sequentia node announcing emissio-%s is connected to the public node yet: run it with -uacomment=emissio-%s -addnode=159.195.15.140:18444", btcAgent, code, code)
-	}
-	if seqHost != btcHost {
+	if !matched {
+		seqHost := peerHost(ps[0].Addr)
 		return review("your Bitcoin node connects from %s and your Sequentia node from %s: the check needs both on one address. If they run on one machine and reach the internet by different addresses (IPv6 for one and IPv4 for the other, a VPN), connect both with the IPv4 addnode the task gives. A reviewer looks at this one", btcHost, seqHost)
+	}
+	if res.Verdict != vPass {
+		return res
 	}
 	// 3. Not the shared endpoint, by a record that covers the whole interval.
 	rec, err := a.sharedLastCall(btcHost)

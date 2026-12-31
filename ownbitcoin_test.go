@@ -53,9 +53,10 @@ func TestOwnBitcoinCheck(t *testing.T) {
 		headers, block int64
 		conn           time.Duration // connected this long before now
 		inPrev         bool
+		services       []string
 	}
 	good := func(addr string) bp {
-		return bp{addr, "/Satoshi:28.1.0(emissio-" + code + ")/", 119998, 119996, 20 * time.Minute, true}
+		return bp{addr, "/Satoshi:28.1.0(emissio-" + code + ")/", 119998, 119996, 20 * time.Minute, true, []string{"NETWORK", "WITNESS"}}
 	}
 	btc := func(updated int64, peers ...bp) {
 		ps := []map[string]any{{"id": 1, "addr": "203.0.113.5:48333", "subver": "/Satoshi:27.0.0/", "inbound": false, "services": []string{"NETWORK"}, "conntime": now.Unix() - 9000,
@@ -67,19 +68,27 @@ func TestOwnBitcoinCheck(t *testing.T) {
 			}
 			// The node's height was 119998 when the connection was first
 			// listed; it is 120001 now, and a follower's heights stay put.
-			ps = append(ps, map[string]any{"id": 10 + i, "addr": p.addr, "subver": p.subver, "inbound": true, "services": []string{"NETWORK", "WITNESS"}, "conntime": now.Add(-p.conn).Unix(),
+			ps = append(ps, map[string]any{"id": 10 + i, "addr": p.addr, "subver": p.subver, "inbound": true, "services": p.services, "conntime": now.Add(-p.conn).Unix(),
 				"synced_headers": p.headers, "synced_blocks": p.block, "first_height": 119998, "best_headers": p.headers, "best_blocks": p.block, "listed": listed})
 		}
 		b, _ := json.Marshal(map[string]any{"updated": updated, "height": 120001, "peers": ps})
 		os.WriteFile(peersFile, b, 0o600)
 	}
+	var peerID int64
 	seq := func(addrs ...string) string {
-		var ps []map[string]any
-		for _, a := range addrs {
-			ps = append(ps, map[string]any{"addr": a, "subver": "/Sequentia Core:25.2.7(emissio-" + code + ")/"})
+		t.Helper()
+		var ps []peer
+		for _, addr := range addrs {
+			p := follower(code, now)
+			peerID++
+			p.ID, p.Addr = peerID, addr
+			if err := app.observePeer(code, p, now.Unix()-1); err != nil {
+				t.Fatal(err)
+			}
+			p.BytesRecv++
+			ps = append(ps, p)
 		}
-		b, _ := json.Marshal(ps)
-		return string(b)
+		return peerJSON(t, ps...)
 	}
 	fresh := now.Unix() - 30
 	unsynced := good("198.51.100.7:51234")
@@ -90,6 +99,14 @@ func TestOwnBitcoinCheck(t *testing.T) {
 	once.inPrev = false
 	several := good("198.51.100.7:51234")
 	several.subver = "/Satoshi:28.1.0(emissio-" + code + "; emissio-9876543210)/"
+	noWitness := good("198.51.100.7:51234")
+	noWitness.services = []string{"NETWORK"}
+	noNetwork := good("198.51.100.7:51234")
+	noNetwork.services = []string{"WITNESS"}
+	youngSeq := follower(code, now)
+	youngSeq.Conntime = now.Add(-9 * time.Minute).Unix()
+	multiSeq := follower(code, now)
+	multiSeq.Subver = "/Sequentia Core:25.2.4(emissio-" + code + "; emissio-9876543210)/"
 	cases := []struct {
 		name     string
 		updated  int64
@@ -99,6 +116,10 @@ func TestOwnBitcoinCheck(t *testing.T) {
 		firm     bool
 		want     string
 	}{
+		{"no Bitcoin witness", fresh, []bp{noWitness}, seq("198.51.100.7:40000"), vWait, false, "WITNESS"},
+		{"no Bitcoin network", fresh, []bp{noNetwork}, seq("198.51.100.7:40000"), vWait, false, "NETWORK"},
+		{"short Sequentia connection", fresh, []bp{good("198.51.100.7:51234")}, peerJSON(t, youngSeq), vWait, false, "9m0s"},
+		{"several Sequentia codes", fresh, []bp{good("198.51.100.7:51234")}, peerJSON(t, multiSeq), vFail, true, "several account codes"},
 		{"pass", fresh, []bp{good("198.51.100.7:51234")}, seq("198.51.100.7:40000"), vPass, false, "has had no call from that address for 15 minutes (OK)"},
 		{"IPv6 for both, shared endpoint used", fresh, []bp{good("[2001:db8::7]:51234")}, seq("[2001:db8::7]:40000"), vWait, false, "was called from 2001:db8::7 2m0s ago"},
 		{"no Bitcoin node", fresh, nil, seq("198.51.100.7:40000"), vWait, false, "the public Bitcoin node sees no peer announcing emissio-0123456789"},
@@ -120,6 +141,23 @@ func TestOwnBitcoinCheck(t *testing.T) {
 		if got.Verdict != c.v || got.Firm != c.firm || !strings.Contains(got.Note, c.want) {
 			t.Errorf("%s: got (%d firm=%v) %q, want (%d firm=%v) ...%q...", c.name, got.Verdict, got.Firm, got.Note, c.v, c.firm, c.want)
 		}
+	}
+	btc(fresh, good("198.51.100.7:51234"))
+	for _, c := range poorPeers {
+		p := follower(code, now)
+		c.change(&p)
+		other := follower(code, now)
+		other.Addr = "198.51.100.8:40000"
+		app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, other, p))
+		if got := app.ownBitcoinCheck("", user, now); got.Verdict != vWait || !strings.Contains(got.Note, c.reason) {
+			t.Errorf("Sequentia %s: %+v", c.name, got)
+		}
+	}
+	if err := os.Remove(filepath.Join(filepath.Dir(app.cfg.NodeCLI), "tip")); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.ownBitcoinCheck("", user, now); got.Verdict != vReview || !got.Transient || !strings.Contains(got.Note, "getblockcount") {
+		t.Errorf("missing tip: %+v", got)
 	}
 	run := func(u *User, notes string) checkResult {
 		btc(fresh, good("198.51.100.7:51234"))
@@ -172,8 +210,14 @@ func TestOwnBitcoinCheck(t *testing.T) {
 	// The address vouched for the first account; a second account from it
 	// goes to a reviewer, and the first still passes.
 	code2 := user2.ClaimCode
-	btc(fresh, bp{"198.51.100.7:51236", "/Satoshi:28.1.0(emissio-" + code2 + ")/", 119998, 119998, 30 * time.Minute, true})
-	app.cfg.NodeCLI = fakeCLI(t, `[{"addr":"198.51.100.7:40001","subver":"/Sequentia Core:25.2.7(emissio-`+code2+`)/"}]`)
+	btc(fresh, bp{"198.51.100.7:51236", "/Satoshi:28.1.0(emissio-" + code2 + ")/", 119998, 119998, 30 * time.Minute, true, []string{"WITNESS", "NETWORK_LIMITED"}})
+	second := follower(code2, now.Add(-time.Second))
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, second))
+	if got := app.ownBitcoinCheck("", user2, now.Add(-time.Second)); got.Verdict != vWait || !strings.Contains(got.Note, "two observations") {
+		t.Fatalf("first Sequentia observation: %+v", got)
+	}
+	second.BytesRecv++
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, second))
 	if got := app.ownBitcoinCheck("", user2, now); got.Verdict != vReview || !strings.Contains(got.Note, "already been used for another account") {
 		t.Errorf("second account: %+v", got)
 	}

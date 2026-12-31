@@ -69,9 +69,8 @@ func TestPeerCodes(t *testing.T) {
 		{Addr: "1.2.3.5:1", Subver: "/Emissio-ABCDEFabcd:24.7.10/"},
 		{Addr: "1.2.3.6:1", Subver: "/Sequentia Core:24.7.10/"},
 	}
-	codes := peerCodes(ps)
-	if len(codes) != 2 || codes["0123456789"] == "" || codes["abcdefabcd"] == "" {
-		t.Errorf("peerCodes = %v", codes)
+	if !announces(ps[0].Subver, "0123456789") || !announces(ps[1].Subver, "abcdefabcd") || len(agentCodes(ps[2].Subver)) != 0 {
+		t.Error("incorrect user-agent codes")
 	}
 	if !builtClientName(ps[1].Subver, "abcdefABCD") || builtClientName(ps[0].Subver, "0123456789") {
 		t.Errorf("builtClientName wrong")
@@ -84,7 +83,7 @@ func TestUptimeVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	db.Exec("CREATE TABLE peer_sightings (code TEXT NOT NULL, seen_at INTEGER NOT NULL)")
+	db.Exec("CREATE TABLE peer_sightings (code TEXT NOT NULL, seen_at INTEGER NOT NULL, host TEXT NOT NULL)")
 	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	if got := uptimeVerdict(db, "abc", now); !strings.HasPrefix(got, "node never seen") {
 		t.Errorf("empty: %q", got)
@@ -95,7 +94,7 @@ func TestUptimeVerdict(t *testing.T) {
 		if i%10 == 3 {
 			continue
 		}
-		db.Exec("INSERT INTO peer_sightings VALUES ('abc', ?)", start.Add(time.Duration(i)*uptimeSlot).Unix())
+		db.Exec("INSERT INTO peer_sightings VALUES ('abc', ?, '192.0.2.1')", start.Add(time.Duration(i)*uptimeSlot).Unix())
 	}
 	got := uptimeVerdict(db, "abc", now)
 	if !strings.HasSuffix(got, "(OK)") || !strings.Contains(got, "90%") {
@@ -104,7 +103,7 @@ func TestUptimeVerdict(t *testing.T) {
 	// Two days only.
 	db.Exec("DELETE FROM peer_sightings")
 	for i := 0; i < 2*24*6; i++ {
-		db.Exec("INSERT INTO peer_sightings VALUES ('abc', ?)", start.Add(time.Duration(i)*uptimeSlot).Unix())
+		db.Exec("INSERT INTO peer_sightings VALUES ('abc', ?, '192.0.2.1')", start.Add(time.Duration(i)*uptimeSlot).Unix())
 	}
 	if got := uptimeVerdict(db, "abc", now); !strings.HasSuffix(got, "(does NOT yet qualify)") {
 		t.Errorf("two days: %q", got)
@@ -174,4 +173,150 @@ func TestEntryReportChecks(t *testing.T) {
 		t.Errorf("duplicate: %q", got)
 	}
 
+}
+
+func TestSeqPeerQuality(t *testing.T) {
+	const tip = 276958
+	p := follower("0123456789", time.Now())
+	p.ServicesNames = []string{"NETWORK", "WITNESS"}
+	for _, msg := range []string{"sendheaders", "sendcmpct", "feefilter", "getdata"} {
+		p.BytesRecvPerMsg = map[string]int64{"getheaders": 30, msg: 1}
+		if reason, ok := seqPeerQuality(p, tip); !ok {
+			t.Errorf("%s: %s", msg, reason)
+		}
+	}
+	for _, c := range []struct {
+		tip, start, headers, blocks int64
+		want                        bool
+	}{
+		{tip, tip, -1, -1, false},
+		{tip, tip - 2000, tip, tip, true},
+		{tip, tip, tip - 32, tip - 32, true},
+		{tip, tip, tip - 33, tip, false},
+		{tip, tip, tip, tip - 33, false},
+		{5, 5, -1, 5, false},
+		{5, 5, 5, -1, false},
+		{5, 5, 0, 0, true},
+	} {
+		p.StartingHeight, p.SyncedHeaders, p.SyncedBlocks = c.start, c.headers, c.blocks
+		if reason, ok := seqPeerQuality(p, c.tip); ok != c.want {
+			t.Errorf("%+v: got %t (%s)", c, ok, reason)
+		}
+	}
+}
+
+func TestRecordSightingsRequiresInboundGrowth(t *testing.T) {
+	app, user, _ := nodeTestApp(t)
+	at := time.Unix(1_800_000_000, 0)
+	oldClock := clock
+	clock = func() time.Time { return at }
+	t.Cleanup(func() { clock = oldClock })
+	p := follower(user.ClaimCode, at)
+	poll := func(want int) {
+		t.Helper()
+		app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, p))
+		app.recordSightings()
+		var count int
+		if err := app.db.QueryRow("SELECT count(*) FROM peer_sightings").Scan(&count); err != nil || count != want {
+			t.Fatalf("got %d sightings, want %d: %v", count, want, err)
+		}
+		at = at.Add(uptimeSlot)
+	}
+	poll(0)
+	p.BytesSent++
+	poll(0)
+	if got := app.seqPeerSustained(user.ClaimCode, p, at); got.Verdict != vWait {
+		t.Fatalf("outbound traffic only: %+v", got)
+	}
+	// A new connection starts with its own byte counters.
+	p.Conntime = at.Unix()
+	p.BytesRecv++
+	poll(0)
+	p.BytesRecv++
+	second := at.Unix()
+	poll(1)
+	var host string
+	if err := app.db.QueryRow("SELECT host FROM peer_sightings WHERE code = ? AND seen_at = ?", user.ClaimCode, second).Scan(&host); err != nil || host != "198.51.100.7" {
+		t.Fatalf("second poll host %q: %v", host, err)
+	}
+}
+
+func TestSustainedPeerTriesLaterHosts(t *testing.T) {
+	app, user, _ := nodeTestApp(t)
+	at := clock()
+	other, err := createUser(app.db, "shared@example.com", "x", "9876543210", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.claimSeqHost("192.0.2.1", other, at.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	connected := func(id int64, addr string) peer {
+		t.Helper()
+		p := follower(user.ClaimCode, at)
+		p.ID, p.Addr = id, addr
+		if err := app.observePeer(user.ClaimCode, p, at.Unix()-1); err != nil {
+			t.Fatal(err)
+		}
+		p.BytesRecv++
+		return p
+	}
+	empty := connected(1, "")
+	shared := connected(2, "192.0.2.1:40000")
+	valid := connected(3, "192.0.2.2:40000")
+	for _, c := range []struct {
+		ps   []peer
+		want verdict
+		note string
+	}{
+		{[]peer{empty}, vWait, "known address"},
+		{[]peer{shared, empty}, vReview, "192.0.2.1"},
+		{[]peer{empty, valid}, vPass, valid.Addr},
+		{[]peer{shared, valid}, vPass, valid.Addr},
+	} {
+		if got := app.checkSustainedPeer(user, c.ps, 276958); got.Verdict != c.want || !strings.Contains(got.Note, c.note) {
+			t.Errorf("want %d containing %q, got %+v", c.want, c.note, got)
+		}
+	}
+}
+
+func TestUptimeHost(t *testing.T) {
+	app, user, _ := nodeTestApp(t)
+	app.cfg.NodeCLI = fakeCLI(t, "[]")
+	at := time.Unix(1_800_000_000, 0)
+	// Old sightings have the migration's empty host and no evidence of sync.
+	if _, err := app.db.Exec(`WITH RECURSIVE slots(t) AS (
+		VALUES(?) UNION ALL SELECT t+600 FROM slots WHERE t < ?
+	) INSERT INTO peer_sightings (code, seen_at) SELECT ?, t FROM slots`,
+		at.Add(-7*24*time.Hour).Unix(), at.Unix(), user.ClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.uptimeCheck(user, at); got.Verdict != vWait {
+		t.Fatalf("old sightings: %+v", got)
+	}
+	if _, err := app.db.Exec("UPDATE peer_sightings SET host = '192.0.2.1' WHERE seen_at < ?", at.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.db.Exec("UPDATE peer_sightings SET host = '192.0.2.2' WHERE seen_at = ?", at.Unix()-600); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.uptimeCheck(user, at); got.Verdict != vPass {
+		t.Fatal(got)
+	}
+	var host string
+	if err := app.db.QueryRow("SELECT host FROM seq_node_hosts WHERE user_id = ?", user.ID).Scan(&host); err != nil || host != "192.0.2.2" {
+		t.Fatalf("latest known host %q: %v", host, err)
+	}
+	other := &User{ClaimCode: "9876543210"}
+	id, err := createUser(app.db, "second@example.com", "x", other.ClaimCode, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.ID = id
+	if _, err := app.db.Exec("UPDATE peer_sightings SET code = ?", other.ClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.uptimeCheck(other, at); got.Verdict != vReview || !strings.Contains(got.Note, "192.0.2.2") {
+		t.Errorf("shared uptime host: %+v", got)
+	}
 }

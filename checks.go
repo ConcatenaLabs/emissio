@@ -111,10 +111,10 @@ var checkKinds = []struct{ Key, Desc string }{
 	{"bridge-in", "Proof decimals, spending a Compages delivery for the deposit named in the notes"},
 	{"bridge-both", "As bridge-in, from the source chain this account's first bridge did not use"},
 	{"bridge-out", "Proof decimals sent to a Compages redemption address that has released"},
-	{"install-release", "The release's checksum in the notes, and the node seen running that release"},
-	{"build-from-source", "A peer announcing the account code as its client name"},
-	{"run-node", "A week of sightings of a peer announcing the account code"},
-	{"own-bitcoin-node", "A synced Bitcoin node and a Sequentia node announcing the account code from one address that vouches for no other account, and no recent call to the shared endpoint from it"},
+	{"install-release", "A release checksum and a synced peer announcing that version with sustained traffic"},
+	{"build-from-source", "A synced peer using the account code as its client name, with sustained traffic and manual review of build notes"},
+	{"run-node", "A week of sightings of a synced peer exchanging protocol messages for one account code"},
+	{"own-bitcoin-node", "Synced Bitcoin and Sequentia peers announcing one account code from the same address for ten minutes, with no recent calls to the shared endpoint"},
 	{"stake", "Proof decimals on a staking output of at least 40,000 tSEQ"},
 	{"delegate-stake", "A delegation record of this account's stake key to a pool on the board"},
 	{"redelegate", "Spends this account's delegation record into one for another pool"},
@@ -146,7 +146,7 @@ func waitLimit(kind string) time.Duration {
 // optional, and the form says so.
 func needsNotes(kind string) bool {
 	switch kind {
-	case "", "none", "install-release", "emissio-unblind", "wallet-link", "anchor-lookup", "bridge-in", "bridge-both":
+	case "", "none", "install-release", "build-from-source", "emissio-unblind", "wallet-link", "anchor-lookup", "bridge-in", "bridge-both":
 		return true
 	}
 	return false
@@ -181,13 +181,13 @@ func (a *App) evidenceCheck(kind, txid, notes string, user *User) checkResult {
 	case "none", "":
 		return review("reviewed by hand")
 	case "build-from-source":
-		return a.buildCheck(user.ClaimCode)
+		return a.buildCheck(notes, user)
 	case "run-node":
-		return a.uptimeCheck(user.ClaimCode, time.Now())
+		return a.uptimeCheck(user, clock())
 	case "install-release":
-		return a.releaseCheck(notes, user.ClaimCode)
+		return a.releaseCheck(notes, user)
 	case "own-bitcoin-node":
-		return a.ownBitcoinCheck(notes, user, time.Now())
+		return a.ownBitcoinCheck(notes, user, clock())
 	case "emissio-unblind":
 		return a.unblindCheck(user, notes)
 	case "wallet-link":
@@ -914,13 +914,13 @@ func (a *App) bridgeOutCheck(tx *chainTx, po *chainVout, found string) checkResu
 var (
 	sumLineRe = regexp.MustCompile(`(?m)^([0-9a-f]{64})\s+\*?(\S+)$`)
 	sumVerRe  = regexp.MustCompile(`sequentia-core-([0-9]+\.[0-9]+\.[0-9]+)`)
-	subverRe  = regexp.MustCompile(`^/Sequentia Core:([0-9]+\.[0-9]+\.[0-9]+)`)
+	subverRe  = regexp.MustCompile(`^/Sequentia Core:([0-9]+\.[0-9]+\.[0-9]+)(?:\([^/]*\))?/$`)
 	hexHash64 = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
 )
 
 // releaseCheck: the notes carry the checksum of a file the download page
-// lists, and a node announcing the account code runs that release.
-func (a *App) releaseCheck(notes, code string) checkResult {
+// lists, and a synced peer announces that version and the account code.
+func (a *App) releaseCheck(notes string, user *User) checkResult {
 	if a.cfg.SumsURL == "" {
 		return review("no checksum list configured; manual review")
 	}
@@ -943,21 +943,37 @@ func (a *App) releaseCheck(notes, code string) checkResult {
 	if file == "" {
 		return fail("no checksum in the notes matches a file on the download page")
 	}
-	ver := ""
-	if m := sumVerRe.FindStringSubmatch(file); m != nil {
-		ver = m[1]
+	version := sumVerRe.FindStringSubmatch(file)
+	if version == nil {
+		return fail("the checksum matches %s, which does not identify a Sequentia Core release version", file)
 	}
-	ps, err := a.peers()
-	if err != nil {
-		return unavailable("checksum of %s matches (OK); public node unreachable, manual review", file)
+	code := strings.ToLower(user.ClaimCode)
+	ps, tip, res := a.seqPeersFor(code)
+	if res.Verdict != vPass {
+		return res
 	}
-	sv, seen := peerCodes(ps)[strings.ToLower(code)]
-	if !seen {
-		return wait("checksum of %s matches; no connected node announces emissio-%s yet: run it with -uacomment=emissio-%s, connected to the public node", file, code, code)
+	if len(ps) == 0 {
+		return wait("checksum of %s matches, but no connected node announces emissio-%s yet. Run it with -uacomment=emissio-%s, connected to the public node", file, code, code)
 	}
-	m := subverRe.FindStringSubmatch(sv)
-	if m == nil || (ver != "" && m[1] != ver) {
-		return fail("checksum of %s matches, but the node announcing your code runs %s, not release %s", file, sv, ver)
+	var releases []peer
+	for _, p := range ps {
+		if m := subverRe.FindStringSubmatch(p.Subver); m != nil && m[1] == version[1] {
+			releases = append(releases, p)
+		}
 	}
-	return pass("checksum of %s matches, and the node announcing your code runs it: %s (OK)", file, sv)
+	if len(releases) == 0 {
+		var subvers []string
+		seen := make(map[string]bool)
+		for _, p := range ps {
+			if !seen[p.Subver] {
+				subvers = append(subvers, p.Subver)
+				seen[p.Subver] = true
+			}
+		}
+		return fail("checksum of %s matches, but the peers announcing your code report %s, not release %s", file, strings.Join(subvers, ", "), version[1])
+	}
+	if res = a.checkSustainedPeer(user, releases, tip); res.Verdict != vPass {
+		return res
+	}
+	return pass("checksum of %s matches, %s (OK)", file, res.Note)
 }

@@ -12,14 +12,8 @@ package main
 // explorer's view of the transaction: the fee asset, the number of assets
 // moved, a blinded output, an issuance or reissuance, a stake-sized output.
 //
-// Two tasks are not about transactions at all. Building from source and
-// running a node are proven by the node itself: the public node's peer list
-// shows every connected node's user agent, and a user agent carrying the
-// account code is something only that account's owner would run. A rebuilt
-// binary can change its client name, which a release binary cannot, so the
-// build task requires the code as the client name; the uptime task accepts
-// it as a user-agent comment and is judged on how continuously the node was
-// seen over a week.
+// Node tasks use sync heights and protocol traffic observed by the public
+// node. The user agent identifies the claim but cannot prove a local build.
 
 import (
 	"crypto/sha256"
@@ -31,6 +25,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -191,17 +186,44 @@ func anchorMissHint(tx *chainTx, notes string, hashes []string, raw json.RawMess
 
 // ---- peers: the public node's view of who is connected ----
 
+var (
+	seqMinConn         = 10 * time.Minute
+	seqSyncSlack int64 = 32
+)
+
 type peer struct {
-	Addr   string `json:"addr"`
-	Subver string `json:"subver"`
+	ID              int64            `json:"id"`
+	Addr            string           `json:"addr"`
+	Subver          string           `json:"subver"`
+	Inbound         bool             `json:"inbound"`
+	Conntime        int64            `json:"conntime"`
+	StartingHeight  int64            `json:"startingheight"`
+	SyncedHeaders   int64            `json:"synced_headers"`
+	SyncedBlocks    int64            `json:"synced_blocks"`
+	BytesRecv       int64            `json:"bytesrecv"`
+	BytesSent       int64            `json:"bytessent"`
+	BytesRecvPerMsg map[string]int64 `json:"bytesrecv_per_msg"`
+	BytesSentPerMsg map[string]int64 `json:"bytessent_per_msg"`
+	ServicesNames   []string         `json:"servicesnames"`
 }
 
-// peers reads the public node's peer list through its CLI.
-func (a *App) peers() ([]peer, error) {
+func (a *App) nodeOutput(method string) ([]byte, error) {
 	if a.cfg.NodeCLI == "" || a.cfg.NodeDatadir == "" {
 		return nil, fmt.Errorf("no node configured")
 	}
-	out, err := exec.Command(a.cfg.NodeCLI, "-datadir="+a.cfg.NodeDatadir, "getpeerinfo").Output()
+	return exec.Command(a.cfg.NodeCLI, "-datadir="+a.cfg.NodeDatadir, method).Output()
+}
+
+func (a *App) tipHeight() (int64, error) {
+	out, err := a.nodeOutput("getblockcount")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+}
+
+func (a *App) peers() ([]peer, error) {
+	out, err := a.nodeOutput("getpeerinfo")
 	if err != nil {
 		return nil, err
 	}
@@ -212,50 +234,230 @@ func (a *App) peers() ([]peer, error) {
 	return ps, nil
 }
 
-var peerCodeRe = regexp.MustCompile(`(?i)emissio-([0-9a-f]{10})`)
-
-// peerCodes maps every account code seen in a user agent to that user agent.
-func peerCodes(ps []peer) map[string]string {
-	out := map[string]string{}
-	for _, p := range ps {
-		for _, m := range peerCodeRe.FindAllStringSubmatch(p.Subver, -1) {
-			out[strings.ToLower(m[1])] = p.Subver
-		}
-	}
-	return out
+func hasRequiredServices(names []string) bool {
+	return slices.Contains(names, "WITNESS") && (slices.Contains(names, "NETWORK") || slices.Contains(names, "NETWORK_LIMITED"))
 }
 
-// builtClientName is what a rebuilt node announces when CLIENT_NAME is the
-// account code: the name sits before the colon, where a comment cannot go.
+func seqPeerQuality(p peer, tip int64) (reason string, ok bool) {
+	if !hasRequiredServices(p.ServicesNames) {
+		return "your Sequentia peer must advertise WITNESS and either NETWORK or NETWORK_LIMITED", false
+	}
+	msgs := p.BytesRecvPerMsg
+	if p.BytesRecv <= 0 || p.BytesSent <= 0 || msgs["getheaders"] <= 0 ||
+		max(msgs["sendheaders"], msgs["sendcmpct"], msgs["feefilter"], msgs["getdata"]) <= 0 {
+		return "waiting for Sequentia traffic in both directions, including getheaders and another protocol message beyond the handshake", false
+	}
+	// StartingHeight is self-reported once at connection time.
+	if min(p.SyncedHeaders, p.SyncedBlocks) < max(0, tip-seqSyncSlack) {
+		return fmt.Sprintf("your Sequentia peer's synced headers (%d) and blocks (%d) are behind the public tip (%d)", p.SyncedHeaders, p.SyncedBlocks, tip), false
+	}
+	return "", true
+}
+
+// seqPeersFor keeps each connection separate even when several announce the same code.
+func (a *App) seqPeersFor(code string) ([]peer, int64, checkResult) {
+	tip, err := a.tipHeight()
+	if err != nil {
+		return nil, 0, unavailable("public Sequentia node height unavailable (getblockcount)")
+	}
+	ps, err := a.peers()
+	if err != nil {
+		return nil, 0, unavailable("public Sequentia peer list unavailable")
+	}
+	var matches []peer
+	var multiSubver string
+	for _, p := range ps {
+		codes := agentCodes(p.Subver)
+		if !slices.Contains(codes, code) {
+			continue
+		}
+		if len(codes) > 1 {
+			if multiSubver == "" {
+				multiSubver = p.Subver
+			}
+			continue
+		}
+		matches = append(matches, p)
+	}
+	if len(matches) == 0 && multiSubver != "" {
+		return nil, 0, firmFail("your Sequentia node announces several account codes (%s). Announce only emissio-%s", multiSubver, code)
+	}
+	return matches, tip, pass("")
+}
+
+// A submission and a poll in the same second count as one observation.
+func (a *App) observePeer(code string, p peer, at int64) error {
+	_, err := a.db.Exec(`INSERT INTO peer_observations
+		(code, peer_id, conntime, host, subver, first_seen, last_seen, polls,
+		 first_bytes_recv, last_bytes_recv, first_bytes_sent, last_bytes_sent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+		ON CONFLICT(code, peer_id, conntime) DO UPDATE SET
+			host = excluded.host, subver = excluded.subver,
+			last_seen = excluded.last_seen, polls = polls + 1,
+			last_bytes_recv = excluded.last_bytes_recv, last_bytes_sent = excluded.last_bytes_sent
+		WHERE excluded.last_seen > last_seen`,
+		code, p.ID, p.Conntime, peerHost(p.Addr), p.Subver, at, at, p.BytesRecv, p.BytesRecv, p.BytesSent, p.BytesSent)
+	return err
+}
+
+func seqConnectionWait(p peer, now time.Time) string {
+	if p.Conntime <= 0 || p.Conntime > now.Unix() {
+		return "waiting for the Sequentia peer's connection time"
+	}
+	if up := now.Sub(time.Unix(p.Conntime, 0)); up < seqMinConn {
+		return fmt.Sprintf("your Sequentia peer has been connected for %s. Keep it connected for at least %s", up.Round(time.Second), minutesUntil(seqMinConn))
+	}
+	return ""
+}
+
+func (a *App) seqPeerInboundGrowth(code string, p peer) (bool, error) {
+	var grew bool
+	err := a.db.QueryRow(`SELECT polls >= 2 AND last_bytes_recv > first_bytes_recv
+		FROM peer_observations WHERE code = ? AND peer_id = ? AND conntime = ?`, code, p.ID, p.Conntime).Scan(&grew)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return grew, err
+}
+
+func (a *App) seqPeerSustained(code string, p peer, now time.Time) checkResult {
+	if reason := seqConnectionWait(p, now); reason != "" {
+		return wait("%s", reason)
+	}
+	live, err := a.seqPeerInboundGrowth(code, p)
+	if err != nil {
+		return unavailable("Sequentia peer observations unavailable")
+	}
+	if !live {
+		return wait("Emissio needs two observations of the same Sequentia connection with more bytes received from your node. Keep your node running")
+	}
+	return pass("")
+}
+
+func (a *App) claimSeqHost(host string, userID int64, at int64) (owner int64, err error) {
+	if _, err = a.db.Exec("INSERT OR IGNORE INTO seq_node_hosts (host, user_id, created_at) VALUES (?,?,?)", host, userID, at); err != nil {
+		return 0, err
+	}
+	err = a.db.QueryRow("SELECT user_id FROM seq_node_hosts WHERE host = ?", host).Scan(&owner)
+	return owner, err
+}
+
+func (a *App) seqHostVerdict(host string, userID int64, at int64) checkResult {
+	if host == "" {
+		return wait("waiting for a Sequentia peer with a known address")
+	}
+	owner, err := a.claimSeqHost(host, userID, at)
+	if err != nil {
+		return unavailable("Sequentia node address record unavailable")
+	}
+	if owner != userID {
+		return review("a Sequentia node from %s has already been used for another account, so a reviewer decides", host)
+	}
+	return pass("")
+}
+
+// checkSustainedPeer checks only connections with the requested client name or version.
+func (a *App) checkSustainedPeer(user *User, ps []peer, tip int64) checkResult {
+	now := clock()
+	code := strings.ToLower(user.ClaimCode)
+	var pending, firstReview checkResult
+	for _, p := range ps {
+		if reason, ok := seqPeerQuality(p, tip); !ok {
+			if pending.Note == "" {
+				pending = wait("%s", reason)
+			}
+			continue
+		}
+		if err := a.observePeer(code, p, now.Unix()); err != nil {
+			return unavailable("could not record the Sequentia peer observation")
+		}
+		if res := a.seqPeerSustained(code, p, now); res.Verdict != vPass {
+			if res.Verdict != vWait {
+				return res
+			}
+			pending = res
+			continue
+		}
+		if res := a.seqHostVerdict(peerHost(p.Addr), user.ID, now.Unix()); res.Verdict != vPass {
+			if res.Verdict == vWait {
+				pending = res
+			} else if firstReview.Note == "" {
+				firstReview = res
+			}
+			continue
+		}
+		return pass("seen as synced peer %s announcing %s, connected for %s with live traffic", p.Addr, p.Subver, now.Sub(time.Unix(p.Conntime, 0)).Round(time.Second))
+	}
+	if firstReview.Note != "" {
+		return firstReview
+	}
+	return pending
+}
+
 func builtClientName(subver, code string) bool {
 	return strings.HasPrefix(strings.ToLower(subver), "/emissio-"+strings.ToLower(code)+":")
 }
 
-func (a *App) buildCheck(code string) checkResult {
-	ps, err := a.peers()
-	if err != nil {
-		return unavailable("public node unreachable; manual review")
+func (a *App) buildCheck(notes string, user *User) checkResult {
+	if strings.TrimSpace(notes) == "" {
+		return fail("include your operating system and version in the build notes")
 	}
+	code := strings.ToLower(user.ClaimCode)
+	ps, tip, res := a.seqPeersFor(code)
+	if res.Verdict != vPass {
+		return res
+	}
+	if len(ps) == 0 {
+		return wait("no connected peer announces Emissio-%s yet. Connect the rebuilt node to the public node", code)
+	}
+	var builds []peer
 	for _, p := range ps {
 		if builtClientName(p.Subver, code) {
-			return pass("seen as peer %s announcing %s (OK): a client name only a rebuilt node can carry", p.Addr, p.Subver)
+			builds = append(builds, p)
 		}
 	}
-	if sv, ok := peerCodes(ps)[strings.ToLower(code)]; ok {
-		return fail("seen as a peer announcing %s, but only as a user-agent comment: the client name must be Emissio-%s, which needs a rebuild", sv, code)
+	if len(builds) == 0 {
+		return fail("seen as a peer announcing %s. Set the client name to Emissio-%s when building. A user-agent comment alone does not qualify", ps[0].Subver, code)
 	}
-	return wait("no connected peer announces Emissio-%s yet: run the rebuilt node connected to the public node", code)
+	if res = a.checkSustainedPeer(user, builds, tip); res.Verdict != vPass {
+		return res
+	}
+	return review("%s (automated peer checks passed, awaiting manual review of build notes)", res.Note)
 }
 
-// recordSightings stores one row per code seen, at this moment.
 func (a *App) recordSightings() {
+	tip, err := a.tipHeight()
+	if err != nil {
+		return
+	}
 	ps, err := a.peers()
 	if err != nil {
 		return
 	}
-	now := time.Now().Unix()
-	for code := range peerCodes(ps) {
-		a.db.Exec("INSERT INTO peer_sightings (code, seen_at) VALUES (?, ?)", code, now)
+	at := now()
+	for _, p := range ps {
+		codes := agentCodes(p.Subver)
+		if len(codes) != 1 {
+			continue
+		}
+		if _, ok := seqPeerQuality(p, tip); !ok {
+			continue
+		}
+		if err := a.observePeer(codes[0], p, at); err != nil {
+			log.Printf("record peer observation: %v", err)
+			continue
+		}
+		live, err := a.seqPeerInboundGrowth(codes[0], p)
+		if err != nil {
+			log.Printf("read peer observation: %v", err)
+			continue
+		}
+		if !live {
+			continue
+		}
+		if _, err := a.db.Exec("INSERT INTO peer_sightings (code, seen_at, host) VALUES (?, ?, ?)", codes[0], at, peerHost(p.Addr)); err != nil {
+			log.Printf("record peer sighting: %v", err)
+		}
 	}
 }
 
@@ -274,20 +476,30 @@ func (a *App) startPeerPoller() {
 
 // uptimeCheck judges a week of sightings: the span from first to last, and
 // how many of the ten-minute slots in the last seven days had one.
-func (a *App) uptimeCheck(code string, now time.Time) checkResult {
+func (a *App) uptimeCheck(user *User, now time.Time) checkResult {
 	if a.cfg.NodeCLI == "" || a.cfg.NodeDatadir == "" {
 		return review("no public node configured; manual review")
 	}
-	note := uptimeVerdict(a.db, strings.ToLower(code), now)
-	if strings.HasSuffix(note, "(OK)") {
-		return pass("%s", note)
+	code := strings.ToLower(user.ClaimCode)
+	note := uptimeVerdict(a.db, code, now)
+	if !strings.HasSuffix(note, "(OK)") {
+		return wait("%s", note)
 	}
-	return wait("%s", note)
+	var host string
+	if err := a.db.QueryRow(`SELECT host FROM peer_sightings WHERE code = ? AND host != ''
+		ORDER BY seen_at DESC, rowid DESC LIMIT 1`, code).Scan(&host); err != nil {
+		return unavailable("Sequentia peer address unavailable")
+	}
+	if res := a.seqHostVerdict(host, user.ID, now.Unix()); res.Verdict != vPass {
+		return res
+	}
+	return pass("%s", note)
 }
 
 func uptimeVerdict(db *sql.DB, code string, now time.Time) string {
 	since := now.Add(-uptimeDays * 24 * time.Hour).Unix()
-	rows, err := db.Query("SELECT seen_at FROM peer_sightings WHERE code = ? AND seen_at >= ? ORDER BY seen_at", code, since)
+	// Sightings from before the peer checks have no host and cannot establish uptime.
+	rows, err := db.Query("SELECT seen_at FROM peer_sightings WHERE code = ? AND host != '' AND seen_at >= ? ORDER BY seen_at", code, since)
 	if err != nil {
 		return "sightings unavailable; manual review"
 	}
@@ -306,7 +518,7 @@ func uptimeVerdict(db *sql.DB, code string, now time.Time) string {
 		slots[t/int64(uptimeSlot.Seconds())] = true
 	}
 	if first == 0 {
-		return "node never seen: run it with -uacomment=emissio-" + code + " connected to the public node; it qualifies after a week"
+		return "node never seen in a qualifying slot this week. Keep it synced with -uacomment=emissio-" + code + " and connected to the public node for a week"
 	}
 	total := int64(uptimeDays*24*time.Hour) / int64(uptimeSlot)
 	present := float64(len(slots)) / float64(total)
@@ -318,8 +530,6 @@ func uptimeVerdict(db *sql.DB, code string, now time.Time) string {
 	return fmt.Sprintf("node seen over %.1f days, present in %.0f%% of the last week's %d-minute slots (%s)",
 		days, present*100, int(uptimeSlot.Minutes()), verdict)
 }
-
-var _ = log.Printf
 
 // ---- competition entries and security reports ----
 

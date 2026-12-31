@@ -325,7 +325,7 @@ func TestPollerSendsJudgmentToTheQueue(t *testing.T) {
 	uid, _ := createUser(app.db, "own@example.com", "x", code, "")
 	now := time.Now()
 	writePeers := func(updated int64) {
-		ps := []map[string]any{{"id": 10, "addr": "198.51.100.7:51234", "subver": "/Satoshi:28.1.0(emissio-" + code + ")/", "inbound": true, "services": []string{"NETWORK"},
+		ps := []map[string]any{{"id": 10, "addr": "198.51.100.7:51234", "subver": "/Satoshi:28.1.0(emissio-" + code + ")/", "inbound": true, "services": []string{"NETWORK", "WITNESS"},
 			"conntime": now.Add(-20 * time.Minute).Unix(), "synced_headers": 119998, "synced_blocks": 119996, "first_height": 119998, "best_headers": 119998, "best_blocks": 119996, "listed": 12}}
 		b, _ := json.Marshal(map[string]any{"updated": updated, "height": 120001, "peers": ps})
 		os.WriteFile(peersFile, b, 0o600)
@@ -344,7 +344,9 @@ func TestPollerSendsJudgmentToTheQueue(t *testing.T) {
 	// A stale peer list: the check could not run. It keeps waiting.
 	insert()
 	writePeers(now.Unix() - 600)
-	app.cfg.NodeCLI = fakeCLI(t, `[{"addr":"198.51.100.8:40000","subver":"/Sequentia Core:25.2.7(emissio-`+code+`)/"}]`)
+	seq := follower(code, now)
+	seq.Addr = "198.51.100.8:40000"
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, seq))
 	app.recheckWaiting(now)
 	if s, n := status(); s != "waiting" || !strings.Contains(n, "out of date") {
 		t.Fatalf("could not run: %s %q", s, n)
