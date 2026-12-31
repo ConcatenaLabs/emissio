@@ -19,6 +19,10 @@ if args[0] == "record" and os.path.exists(path("fail-record-" + args[1])):
     print(json.dumps({"error": {"kind": "refused", "message": "refused: no record of " + args[1] + " now"}})); sys.exit(1)
 if os.path.exists(path("slow-" + args[0])):
     import time; time.sleep(float(open(path("slow-" + args[0])).read() or "1"))
+if args[0] == "send" and os.path.exists(path("fail-send")):
+    for name in ("coins.json", "fail-coins"):
+        if os.path.exists(path("after-send-" + name)):
+            os.replace(path("after-send-" + name), path(name))
 if os.path.exists(path("fail-" + args[0])):
     print(json.dumps({"error": {"kind": "refused", "message": "refused: " + args[0] + " is down"}})); sys.exit(1)
 if args[0] == "receive":

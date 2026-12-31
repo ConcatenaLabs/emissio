@@ -55,7 +55,7 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 	if a.arcaWorker != nil {
 		return nil, errors.New("wallet worker already started")
 	}
-	// A crash before beginPayment is safe to resume. After it, never resend.
+	// A crash before the begun write is safe to resume. After it, never resend.
 	tx, err := a.db.Begin()
 	if err != nil {
 		return nil, err
@@ -64,8 +64,12 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 	if _, err = tx.Exec(`UPDATE arca_jobs SET state='done', error='', result='Payment sent.', updated_at=? WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state='sent')`, now()); err != nil {
 		return nil, err
 	}
+	if _, err = tx.Exec(`UPDATE arca_jobs SET state='failed', error='Payment released.', updated_at=?
+ WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state='released')`, now()); err != nil {
+		return nil, err
+	}
 	if _, err = tx.Exec(`UPDATE arca_jobs SET state='failed', error='Payment interrupted; reconciliation required', updated_at=?
- WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state != 'reserved')`, now()); err != nil {
+ WHERE state IN ('queued','running') AND send_id IN (SELECT id FROM arca_sends WHERE state NOT IN ('reserved','released'))`, now()); err != nil {
 		return nil, err
 	}
 	if _, err = tx.Exec("UPDATE arca_jobs SET state='queued', updated_at=? WHERE state='running'", now()); err != nil {
@@ -83,6 +87,9 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 	runner := &App{cfg: a.cfg, db: a.db, arcaContext: ctx}
 	go func() {
 		defer close(w.done)
+		if ctx.Err() == nil && a.arcaOn() {
+			runner.reconcileBegunRows(0)
+		}
 		next := time.Time{}
 		burst := 0
 		for ctx.Err() == nil {
@@ -169,7 +176,9 @@ func (a *App) enqueueArca(uid int64, purpose, kind, target, asset string, atoms,
 	var existing int64
 	var state string
 	var unsafe bool
-	err = tx.QueryRow("SELECT id,state,EXISTS(SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state!='reserved') FROM arca_jobs WHERE idempotency_key=? OR (user_id=? AND purpose=? AND state IN ('queued','running')) LIMIT 1", key, uid, purpose).Scan(&existing, &state, &unsafe)
+	err = tx.QueryRow(`SELECT id,state,EXISTS(SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id
+		AND state!='reserved' AND (state!='released' OR purpose='invoice'))
+		FROM arca_jobs WHERE idempotency_key=? OR (user_id=? AND purpose=? AND state IN ('queued','running')) LIMIT 1`, key, uid, purpose).Scan(&existing, &state, &unsafe)
 	if err == nil && (state != "failed" || unsafe) {
 		return nil
 	}
@@ -214,12 +223,22 @@ func (a *App) queuePayment(w http.ResponseWriter, r *http.Request, back string, 
 }
 func (a *App) pendingArca(uid int64, purpose, target string, w http.ResponseWriter, r *http.Request, back string) bool {
 	var state, result, why string
-	err := a.db.QueryRow(`SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=? AND (state IN ('queued','running') OR (target=? AND kind NOT IN ('new_code','pay_lnaddr') AND (state!='failed' OR EXISTS(SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state!='reserved')))) ORDER BY id DESC LIMIT 1`, uid, purpose, strings.TrimSpace(target)).Scan(&state, &result, &why)
+	target = strings.TrimSpace(target)
+	if purpose == "invoice" {
+		target = strings.ToLower(target)
+	}
+	err := a.db.QueryRow(`SELECT state,result,error FROM arca_jobs WHERE user_id=? AND purpose=?
+		AND (state IN ('queued','running') OR ((target=? OR (purpose='invoice' AND target=? COLLATE NOCASE))
+		AND kind NOT IN ('new_code','pay_lnaddr') AND (state!='failed' OR EXISTS(
+			SELECT 1 FROM arca_sends WHERE id=arca_jobs.send_id AND state NOT IN ('reserved','released')))))
+		ORDER BY id DESC LIMIT 1`, uid, purpose, target, target).Scan(&state, &result, &why)
 	if err != nil {
 		return false
 	}
 	if state == "queued" || state == "running" {
 		result = arcaPending
+	} else if purpose == "invoice" {
+		result, why = "", errInvoiceUsed.Error()
 	}
 	a.redirect(w, r, back, result, why)
 	return true
