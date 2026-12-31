@@ -265,15 +265,22 @@ func (a *App) seqPeersFor(code string) ([]peer, int64, checkResult) {
 		return nil, 0, unavailable("public Sequentia peer list unavailable")
 	}
 	var matches []peer
+	var multiSubver string
 	for _, p := range ps {
 		codes := agentCodes(p.Subver)
 		if !slices.Contains(codes, code) {
 			continue
 		}
 		if len(codes) > 1 {
-			return nil, 0, firmFail("your Sequentia node announces several account codes (%s). Announce only emissio-%s", p.Subver, code)
+			if multiSubver == "" {
+				multiSubver = p.Subver
+			}
+			continue
 		}
 		matches = append(matches, p)
+	}
+	if len(matches) == 0 && multiSubver != "" {
+		return nil, 0, firmFail("your Sequentia node announces several account codes (%s). Announce only emissio-%s", multiSubver, code)
 	}
 	return matches, tip, pass("")
 }

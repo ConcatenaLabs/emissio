@@ -414,6 +414,31 @@ func TestNodeProofsRejectPoorPeers(t *testing.T) {
 	}
 }
 
+func TestMultiCodePeerDoesNotBlockCleanPeer(t *testing.T) {
+	app, user, sum := nodeTestApp(t)
+	bad := follower(user.ClaimCode, time.Now())
+	bad.Subver = "/Sequentia Core:25.2.4(emissio-" + user.ClaimCode + "; emissio-9876543210)/"
+	clean := follower(user.ClaimCode, time.Now().Add(-seqMinConn-time.Minute))
+	clean.ID = bad.ID + 1
+	clean.Addr = "198.51.100.77:41000"
+	clean.Subver = "/Sequentia Core:25.2.4(emissio-" + user.ClaimCode + ")/"
+	clean.BytesRecv = 100
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, bad, clean))
+	if err := app.observePeer(user.ClaimCode, clean, time.Now().Add(-time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	clean.BytesRecv = 200
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, bad, clean))
+	if got := app.evidenceCheck("install-release", "", sum, user); got.Verdict != vPass {
+		t.Errorf("install-release clean peer beside multi-code: %+v", got)
+	}
+	clean.Subver = "/Emissio-" + user.ClaimCode + ":25.2.4/"
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, bad, clean))
+	if got := app.evidenceCheck("build-from-source", "", sum, user); got.Verdict != vReview || !strings.Contains(got.Note, "automated peer checks passed") {
+		t.Errorf("build-from-source clean peer beside multi-code: %+v", got)
+	}
+}
+
 func TestSustainedNodeProofs(t *testing.T) {
 	app, user, sum := nodeTestApp(t)
 	at := time.Unix(1_800_000_000, 0)
