@@ -497,7 +497,11 @@ On startup, queued reservations are preserved and orphaned reservations are
 removed. The worker checks `begun` invoices against Sequentia payments or
 Bitcoin history after a payment error, before the first queued job on startup,
 and during sync once the row is ten minutes old. It records a unique confirmed
-payment and releases only proven duplicates or terminal failures. For a failed
+payment and keeps proven duplicates and confirmed unpaid attempts as
+`released` rows outside payment limits. Only `returned` confirms a Sequentia
+invoice was unpaid. Bitcoin accepts `failed`, `canceled` and `cancelled`.
+Once a payment begins, no account can reuse that invoice, even after release.
+Make a new receive code in the linked web wallet for another payment. For a failed
 receive code or payment name send, it releases the place only if the wallet
 reports the same nonempty set of coins for that asset, with unchanged states
 and spending references, immediately before and after the send. Interrupted

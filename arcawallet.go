@@ -683,7 +683,7 @@ func (a *App) followArk() {
 // recorded here.
 func (a *App) followInvoices() {
 	rows, err := a.db.Query(`SELECT id, ref FROM arca_sends WHERE purpose = 'invoice' AND asset != 'btc' AND ref != ''
-		AND state NOT IN ('begun', 'paid', 'returned', 'failed') AND created_at > ?`, now()-7*24*3600)
+		AND `+activeSend+` AND state NOT IN ('begun', 'paid') AND created_at > ?`, now()-7*24*3600)
 	if err != nil {
 		return
 	}
@@ -710,7 +710,7 @@ func (a *App) followInvoices() {
 	}
 	for _, o := range opens {
 		if p, ok := pays[o.hash]; ok && p.State != "" {
-			a.db.Exec("UPDATE arca_sends SET state = ? WHERE id = ?", p.State, o.id)
+			a.db.Exec("UPDATE arca_sends SET state = ? WHERE id = ? AND state != 'released'", p.State, o.id)
 		}
 	}
 }
@@ -838,8 +838,8 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 		// begun counts until reconciliation proves it can be released.
 		unlockIP := a.claims.lock("arca-ip:" + clientIP(r))
 		var mine, ipToday int64
-		a.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE user_id = ? AND purpose = ?", user.ID, purpose).Scan(&mine)
-		a.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE ip = ? AND created_at > ?", clientIP(r), now()-86400).Scan(&ipToday)
+		a.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE user_id = ? AND purpose = ? AND state != 'released'", user.ID, purpose).Scan(&mine)
+		a.db.QueryRow("SELECT COUNT(*) FROM arca_sends WHERE ip = ? AND created_at > ? AND state != 'released'", clientIP(r), now()-86400).Scan(&ipToday)
 		if mine >= paymentsPerTask {
 			unlockIP()
 			a.redirect(w, r, back, "", fmt.Sprintf("Emissio has paid you %d times for this task, the most it pays one account.", paymentsPerTask))
@@ -876,7 +876,7 @@ func (a *App) handleArcaRequest(w http.ResponseWriter, r *http.Request) {
 // for a wallet that will not pay the one shown. No new payment is made.
 func (a *App) renewReturnCode(w http.ResponseWriter, r *http.Request, user *User, back, purpose string) {
 	var sentAt int64
-	if a.db.QueryRow("SELECT created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&sentAt) != nil {
+	if a.db.QueryRow("SELECT created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun', 'released') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&sentAt) != nil {
 		a.redirect(w, r, back, "", "Emissio has not paid you yet for this task.")
 		return
 	}
@@ -1059,7 +1059,10 @@ func (a *App) payCode(w http.ResponseWriter, r *http.Request, user *User, back, 
 	before := a.sendCoins(asset)
 	if err := a.arca(3*time.Minute, &sent, "send", req, "--amount", strconv.FormatInt(atoms, 10), "--asset", asset, "--route", "leaf"); err != nil {
 		if after := a.sendCoins(asset); len(before) > 0 && maps.Equal(before, after) {
-			a.releaseBegun(slot.id, d.Owner, asset, atoms)
+			if _, dbErr := a.db.Exec(`UPDATE arca_sends SET state='released'
+				WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=?`, slot.id, d.Owner, asset, atoms); dbErr != nil {
+				log.Printf("arca: release payment %d: %v", slot.id, dbErr)
+			}
 		}
 		log.Printf("arca: send to user %d (payment %d): %v", user.ID, slot.id, err)
 		a.redirect(w, r, back, "", "Emissio could not pay that code: "+err.Error())
@@ -1178,6 +1181,7 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		a.redirect(w, r, back, "", "That is an address, not a receive code with an amount. This task pays an invoice, which an address, transparent or confidential, does not carry: in the web wallet, open Receive, type an amount, and copy the whole code.")
 		return
 	}
+	inv = strings.ToLower(strings.TrimSpace(inv))
 	amt, err := invoiceAmount(inv)
 	if err != nil {
 		a.redirect(w, r, back, "", "Paste an invoice for an amount: in the web wallet, Receive, an amount, then copy the code.")
@@ -1193,6 +1197,15 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		return
 	}
 	if a.arcaWorker != nil {
+		var used bool
+		if err := a.db.QueryRow("SELECT "+usedInvoice, inv).Scan(&used); err != nil {
+			a.serverError(w, err)
+			return
+		}
+		if used {
+			a.redirect(w, r, back, "", errInvoiceUsed.Error())
+			return
+		}
 		a.queuePayment(w, r, back, slot, "pay_invoice", inv)
 		return
 	}
@@ -1227,6 +1240,10 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		} `json:"paying"`
 	}
 	if err := a.beginInvoicePayment(slot, inv, asset, amt); err != nil {
+		if errors.Is(err, errInvoiceUsed) {
+			a.redirect(w, r, back, "", err.Error())
+			return
+		}
 		log.Printf("arca: payment %d not begun: %v", slot.id, err)
 		a.redirect(w, r, back, "", "Emissio could not pay just now. Try again later.")
 		return
@@ -1235,9 +1252,11 @@ func (a *App) payInvoice(w http.ResponseWriter, r *http.Request, user *User, bac
 		duplicate := strings.Contains(err.Error(), "is paying this invoice already")
 		if duplicate {
 			// A refusal can precede the wallet listing the original payment.
-			_, dbErr := a.db.Exec(`DELETE FROM arca_sends WHERE id=? AND state='begun' AND target=?
-				AND EXISTS (SELECT 1 FROM arca_sends WHERE id!=? AND target=? AND state!='reserved')`,
-				slot.id, inv, slot.id, inv)
+			_, dbErr := a.db.Exec(`UPDATE arca_sends SET state='released'
+				WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
+				AND EXISTS (SELECT 1 FROM arca_sends WHERE id!=? AND purpose='invoice'
+					AND target=? COLLATE NOCASE AND asset=? AND atoms=? AND `+activeSend+`)`,
+				slot.id, inv, asset, amt, slot.id, inv, asset, amt)
 			if dbErr != nil {
 				log.Printf("arca: release duplicate invoice %d: %v", slot.id, dbErr)
 			}
@@ -1355,7 +1374,7 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 	switch kind {
 	case "arca-invoice":
 		var state string
-		a.db.QueryRow("SELECT state FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&state)
+		a.db.QueryRow("SELECT state FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun', 'released') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&state)
 		switch state {
 		case "":
 			return fail("Emissio has not paid an invoice of yours yet: paste one above")
@@ -1366,7 +1385,7 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 	case "arca-roundtrip", "arca-name":
 		var asset string
 		var atoms, sentAt int64
-		if a.db.QueryRow("SELECT asset, atoms, created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&asset, &atoms, &sentAt) != nil {
+		if a.db.QueryRow("SELECT asset, atoms, created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun', 'released') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&asset, &atoms, &sentAt) != nil {
 			return fail("Emissio has not paid your receive code yet: paste it above and ask Emissio to pay you")
 		}
 		var wrong *arcaCode
@@ -1512,7 +1531,7 @@ func (a *App) arcaViewFor(user *User, task *Task) *arcaView {
 		ok, from := a.renewable(user.ID, purpose, c)
 		v.Renew, v.RenewAt = ok, from
 	}
-	a.db.QueryRow("SELECT created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&v.SentAt)
+	a.db.QueryRow("SELECT created_at FROM arca_sends WHERE user_id = ? AND purpose = ? AND state NOT IN ('reserved', 'begun', 'released') ORDER BY id DESC LIMIT 1", user.ID, purpose).Scan(&v.SentAt)
 	v.Sent = v.SentAt > 0
 	if v.Linked && v.Available {
 		res := a.arcaCheck(task.CheckKind, user)

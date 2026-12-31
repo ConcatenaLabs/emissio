@@ -25,12 +25,35 @@ func (a *App) beginSendPayment(slot *paySlot, target, asset string, atoms int64)
 	return nil
 }
 
+var errInvoiceUsed = errors.New("That invoice was already used. If Emissio is already paying that invoice, keep your wallet open. For a new payment, make a new receive code in your linked web wallet.")
+
+const usedInvoice = `EXISTS (SELECT 1 FROM arca_sends
+	WHERE purpose='invoice' AND target=? COLLATE NOCASE AND state!='reserved')`
+
 func (a *App) beginInvoicePayment(slot *paySlot, invoice, asset string, atoms int64) error {
-	return a.beginSendPayment(slot, invoice, asset, atoms)
+	invoice = strings.ToLower(strings.TrimSpace(invoice))
+	// Wallet history identifies an invoice, not a particular attempt.
+	r, err := a.db.Exec(`UPDATE arca_sends SET state='begun', target=?, asset=?, atoms=?, created_at=?
+		WHERE id=? AND purpose='invoice' AND state='reserved' AND NOT `+usedInvoice,
+		invoice, asset, atoms, now(), slot.id, invoice)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errInvoiceUsed
+	}
+	return nil
 }
 
 func (a *App) releaseBegun(id int64, target, asset string, atoms int64) {
-	_, err := a.db.Exec(`DELETE FROM arca_sends WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=?`, id, target, asset, atoms)
+	_, err := a.db.Exec(`UPDATE arca_sends SET state='released'
+		WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
+		AND NOT EXISTS (SELECT 1 FROM arca_sends WHERE id!=? AND purpose='invoice'
+			AND target=? COLLATE NOCASE AND state='released')`, id, target, asset, atoms, id, target)
 	if err != nil {
 		log.Printf("arca: release payment %d: %v", id, err)
 	}
@@ -73,7 +96,7 @@ func (m *bitcoinMovement) pays(invoice string) bool {
 }
 
 // A pending payment can only identify a duplicate if another row has
-// already claimed its hash. A success must stand alone, while several
+// already claimed its hash or invoice. A success must stand alone, while several
 // attempts can all prove terminal failure.
 type invoiceOutcome struct {
 	ref    string
@@ -89,7 +112,7 @@ func validPaymentHash(hash string) bool {
 func assetInvoiceOutcome(records map[string]invoicePaymentRecord, invoice, asset string, atoms int64) invoiceOutcome {
 	var result invoiceOutcome
 	for hash, p := range records {
-		if p.Invoice != invoice {
+		if !strings.EqualFold(p.Invoice, invoice) {
 			continue
 		}
 		amount, err := strconv.ParseInt(p.Amount, 10, 64)
@@ -102,7 +125,7 @@ func assetInvoiceOutcome(records map[string]invoicePaymentRecord, invoice, asset
 				return invoiceOutcome{}
 			}
 			result.ref, result.paid = hash, p.State == "paid"
-		case "failed", "returned":
+		case "returned":
 			result.failed = true
 		default:
 			return invoiceOutcome{}
@@ -135,7 +158,7 @@ func bitcoinInvoiceOutcome(moves []bitcoinMovement, invoice string, atoms int64)
 				return invoiceOutcome{}
 			}
 			result.ref, result.paid = hash, m.Status == "successful"
-		case "failed", "cancelled":
+		case "failed", "canceled", "cancelled":
 			result.failed = true
 		default:
 			return invoiceOutcome{}
@@ -148,6 +171,10 @@ type begunInvoice struct {
 	id, atoms     int64
 	target, asset string
 }
+
+const activeSend = `state NOT IN ('reserved','released','failed','returned','canceled','cancelled')`
+const invoiceClaim = `SELECT 1 FROM arca_sends WHERE id!=? AND ` + activeSend + `
+	AND (ref=? COLLATE NOCASE OR (purpose='invoice' AND target=? COLLATE NOCASE))`
 
 func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed bool) {
 	if result.failed {
@@ -162,9 +189,9 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 		// Keep the original payment time. Recheck the identity and reference
 		// at write time in case a reviewer already reconciled the payment.
 		r, err := a.db.Exec(`UPDATE arca_sends SET state='paid',ref=?
-			WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=?
-			AND NOT EXISTS (SELECT 1 FROM arca_sends WHERE ref=? COLLATE NOCASE AND id!=?)`,
-			ref, p.id, p.target, p.asset, p.atoms, ref, p.id)
+			WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
+			AND NOT EXISTS (`+invoiceClaim+`)`,
+			ref, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target)
 		if err != nil {
 			log.Printf("arca: reconcile invoice payment %d: %v", p.id, err)
 			return
@@ -176,9 +203,9 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 	if !releaseClaimed {
 		return
 	}
-	_, err := a.db.Exec(`DELETE FROM arca_sends WHERE id=? AND state='begun' AND target=? AND asset=? AND atoms=?
-		AND EXISTS (SELECT 1 FROM arca_sends WHERE ref=? COLLATE NOCASE AND id!=?)`,
-		p.id, p.target, p.asset, p.atoms, ref, p.id)
+	_, err := a.db.Exec(`UPDATE arca_sends SET state='released'
+		WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
+		AND EXISTS (`+invoiceClaim+`)`, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target)
 	if err != nil {
 		log.Printf("arca: release duplicate invoice %d: %v", p.id, err)
 	}

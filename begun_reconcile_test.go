@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -60,25 +61,26 @@ func TestBegunAssetOutcomes(t *testing.T) {
 	record := func(key, state string) string {
 		return fmt.Sprintf(`%q:{"invoice":"inv","asset":"asset","amount":"42","state":%q}`, key, state)
 	}
-	failed := record(hash, "failed")
+	returned := record(hash, "returned")
 	other := func(state string) string { return record(strings.Repeat("b", 64), state) }
 	for _, tc := range []struct{ name, records, want string }{
-		{"failed", failed, ""},
-		{"returned", record(hash, "returned"), ""},
-		{"all terminal", failed + "," + other("returned"), ""},
-		{"still paying", failed + "," + other("paying"), "begun"},
-		{"requested", failed + "," + other("requested"), "begun"},
-		{"also paid", failed + "," + other("paid"), "begun"},
-		{"unknown", failed + "," + other("unknown"), "begun"},
-		{"unexpected state", failed + "," + other("new"), "begun"},
-		{"missing state", failed + "," + other(""), "begun"},
-		{"wrong amount", strings.Replace(failed, "42", "43", 1), "begun"},
-		{"wrong asset", strings.Replace(failed, `:"asset"`, `:"other"`, 1), "begun"},
-		{"invalid hash", record("bad", "failed"), "begun"},
+		{"failed", record(hash, "failed"), "begun"},
+		{"returned", returned, "released"},
+		{"all terminal", returned + "," + other("returned"), "released"},
+		{"also failed", returned + "," + other("failed"), "begun"},
+		{"still paying", returned + "," + other("paying"), "begun"},
+		{"requested", returned + "," + other("requested"), "begun"},
+		{"also paid", returned + "," + other("paid"), "begun"},
+		{"unknown", returned + "," + other("unknown"), "begun"},
+		{"unexpected state", returned + "," + other("new"), "begun"},
+		{"missing state", returned + "," + other(""), "begun"},
+		{"wrong amount", strings.Replace(returned, "42", "43", 1), "begun"},
+		{"wrong asset", strings.Replace(returned, `:"asset"`, `:"other"`, 1), "begun"},
+		{"invalid hash", record("bad", "returned"), "begun"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBegunRig(t)
-			id := r.addSend("invoice", "inv", "asset", 42, "begun", "", now())
+			id := r.addSend("invoice", "INV", "asset", 42, "begun", "", now())
 			r.walletFile("payments.json", "{"+tc.records+"}")
 			r.app.reconcileBegun(id)
 			r.checkSend(id, tc.want, "")
@@ -99,8 +101,9 @@ func TestBegunBitcoinOutcomes(t *testing.T) {
 	pending := btcMovement("inv", "pending", hash)
 	for _, tc := range []struct{ name, moves, state, ref string }{
 		{"case insensitive", paid, "paid", hash},
-		{"failed", failed, "", ""},
-		{"cancelled", btcMovement("inv", "cancelled", ""), "", ""},
+		{"failed", failed, "released", ""},
+		{"canceled", btcMovement("inv", "canceled", ""), "released", ""},
+		{"cancelled", btcMovement("inv", "cancelled", ""), "released", ""},
 		{"absent", "", "begun", ""},
 		{"pending", pending, "begun", ""},
 		{"failed and pending", failed + "," + pending, "begun", ""},
@@ -132,16 +135,17 @@ func TestBegunClaimOnce(t *testing.T) {
 		t.Run(asset, func(t *testing.T) {
 			r := newBegunRig(t)
 			hash := strings.Repeat("c", 64)
-			r.walletFile("payments.json", `{"`+hash+`":{"invoice":"inv","asset":"asset","amount":"42","state":"paid"}}`)
-			r.walletFile("btc-history.json", "["+btcMovement("inv", "successful", hash)+"]")
+			r.walletFile("payments.json", `{"`+hash+`":{"invoice":"inv","asset":"asset","amount":"42","state":"paid"},
+				"`+strings.ToUpper(hash)+`":{"invoice":"another","asset":"asset","amount":"42","state":"paid"}}`)
+			r.walletFile("btc-history.json", "["+btcMovement("inv", "successful", hash)+","+btcMovement("another", "successful", strings.ToUpper(hash))+"]")
 			created := now() - 700
 			first := r.addSend("invoice", "inv", asset, 42, "begun", "", created)
-			second := r.addSend("invoice", "inv", asset, 42, "begun", "", now())
+			second := r.addSend("invoice", "another", asset, 42, "begun", "", now())
 			r.app.reconcileBegunRows(600)
 			r.checkSend(first, "paid", hash)
 			r.checkSend(second, "begun", "")
 			r.app.reconcileBegun(second)
-			r.checkSend(second, "", "")
+			r.checkSend(second, "released", "")
 			r.checkSend(first, "paid", hash)
 			var at int64
 			if err := r.app.db.QueryRow("SELECT created_at FROM arca_sends WHERE id=?", first).Scan(&at); err != nil || at != created {
@@ -161,26 +165,204 @@ func TestBegunPendingDuplicateNeedsClaimedHash(t *testing.T) {
 			id := r.addSend("invoice", "inv", asset, 42, "begun", "", now())
 			r.app.reconcileBegun(id)
 			r.checkSend(id, "begun", "")
-			original := r.addSend("invoice", "inv", asset, 42, "paying", hash, now())
+			original := r.addSend("invoice", "another", asset, 42, "paying", hash, now())
 			r.app.reconcileBegun(id)
-			r.checkSend(id, "", "")
+			r.checkSend(id, "released", "")
 			r.checkSend(original, "paying", hash)
 		})
 	}
 }
 
-func TestBegunDuplicateRefusal(t *testing.T) {
+func TestBegunCrossAccountReplay(t *testing.T) {
 	r := newArcaRig(t)
 	everyAccountMayDrawOnWallets(t, r.app)
-	const invoice = "lntb100u1pjxyzacd"
-	r.walletFile("paid-invoices.json", `["`+invoice+`"]`)
-	original := r.addSend("invoice", invoice, "btc", 10000, "paid", "", now())
-	msg := r.post("web-wallet-invoice", "wallet", url.Values{"code": {invoice}})
-	if !strings.Contains(msg, "already paying that invoice") {
+	uid, err := createUser(r.app.db, "original@example.com", "", "abc", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const invoice = "lntb420n1pjxyzacd"
+	original := r.addSend("invoice", strings.ToUpper(invoice), "btc", 42, "paid", "", now())
+	if _, err := r.app.db.Exec("UPDATE arca_sends SET user_id=? WHERE id=?", uid, original); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"  LnTb420N1pjxyzacd ", strings.ToUpper(invoice)} {
+		msg := r.post("web-wallet-invoice", "wallet", url.Values{"code": {code}})
+		if !strings.Contains(msg, "new receive code in your linked web wallet") || r.calls("lightning") != 0 {
+			t.Fatal(msg)
+		}
+		r.checkSend(original+1, "", "")
+	}
+	// A replay left begun by an earlier version must not claim the payment.
+	id := r.addSend("invoice", invoice, "btc", 42, "begun", "", now())
+	r.walletFile("btc-history.json", "["+btcMovement(invoice, "successful", strings.Repeat("a", 64))+"]")
+	r.app.reconcileBegunInvoice(id)
+	r.checkSend(id, "begun", "")
+	r.app.reconcileBegun(id)
+	r.checkSend(id, "released", "")
+	r.checkSend(original, "paid", "")
+}
+
+func TestBegunInactiveClaims(t *testing.T) {
+	r := newBegunRig(t)
+	hash := strings.Repeat("d", 64)
+	for _, state := range []string{"failed", "returned", "canceled", "cancelled", "released", "reserved"} {
+		target := "inv-" + state
+		other := r.addSend("invoice", strings.ToUpper(target), "btc", 42, state, hash, now())
+		id := r.addSend("invoice", "", "", 0, "reserved", "", now())
+		err := r.app.beginInvoicePayment(&paySlot{id: id}, target, "btc", 42)
+		if state == "reserved" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err != errInvoiceUsed {
+				t.Fatalf("prior state %s: %v", state, err)
+			}
+			r.checkSend(id, "reserved", "")
+			id = r.addSend("invoice", target, "btc", 42, "begun", "", now())
+		}
+		p := begunInvoice{id: id, target: target, asset: "btc", atoms: 42}
+		r.app.settleBegun(p, invoiceOutcome{ref: hash}, true)
+		r.checkSend(id, "begun", "")
+		if state == "released" {
+			r.app.settleBegun(p, invoiceOutcome{failed: true}, true)
+			r.checkSend(id, "begun", "")
+		}
+		r.checkSend(other, state, hash)
+	}
+}
+
+func TestBegunDuplicateRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		state, purpose, asset string
+		atoms                 int64
+		want                  string
+	}{
+		{"paid", "invoice", "btc", 42, "released"},
+		{"begun", "invoice", "btc", 42, "released"},
+		{"paid", "invoice", "btc", 43, "begun"},
+		{"paid", "invoice", "asset", 42, "begun"},
+		{"sent", "roundtrip", "btc", 42, "begun"},
+		{"failed", "invoice", "btc", 42, "begun"},
+		{"returned", "invoice", "btc", 42, "begun"},
+		{"canceled", "invoice", "btc", 42, "begun"},
+		{"cancelled", "invoice", "btc", 42, "begun"},
+		{"released", "invoice", "btc", 42, "begun"},
+		{"reserved", "invoice", "btc", 42, "begun"},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%d", tc.state, tc.asset, tc.atoms), func(t *testing.T) {
+			r := newArcaRig(t)
+			everyAccountMayDrawOnWallets(t, r.app)
+			const invoice = "lntb420n1pjxyzacd"
+			r.walletFile("paid-invoices.json", `["`+invoice+`"]`)
+			uid, err := createUser(r.app.db, "other@example.com", "", "other", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Make the other account's target visible only after the atomic begin.
+			other := r.addSend(tc.purpose, "", tc.asset, tc.atoms, tc.state, "", now())
+			if _, err := r.app.db.Exec("UPDATE arca_sends SET user_id=? WHERE id=?", uid, other); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.app.db.Exec(`CREATE TRIGGER reveal_target AFTER UPDATE OF state ON arca_sends
+				WHEN NEW.state='begun' BEGIN
+					UPDATE arca_sends SET target=upper(NEW.target) WHERE user_id!=NEW.user_id;
+				END`); err != nil {
+				t.Fatal(err)
+			}
+			msg := r.post("web-wallet-invoice", "wallet", url.Values{"code": {invoice}})
+			if !strings.Contains(msg, "already paying that invoice") || r.calls("lightning") != 1 {
+				t.Fatal(msg)
+			}
+			r.checkSend(other, tc.state, "")
+			r.checkSend(other+1, tc.want, "")
+		})
+	}
+}
+
+func TestBegunReleasedPayments(t *testing.T) {
+	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app)
+	const invoice = "lntb420n1pjxyzacd"
+	ref := strings.Repeat("a", 64)
+	id := r.addSend("invoice", invoice, "btc", 42, "begun", "", now())
+	r.walletFile("btc-history.json", "["+btcMovement(invoice, "failed", "")+"]")
+	r.app.reconcileBegun(id)
+	r.checkSend(id, "released", "")
+	for i := 1; i < max(paymentsPerTask, arcaSendsDay); i++ {
+		r.addSend("invoice", fmt.Sprintf("other%d", i), "asset", 42, "released", ref, now())
+	}
+	r.addSend("roundtrip", "owner", "asset", 42, "released", "", now())
+	if _, err := r.app.db.Exec("UPDATE arca_sends SET ip='10.7.7.7'"); err != nil {
+		t.Fatal(err)
+	}
+	user := &User{ID: 1}
+	for _, kind := range []string{"arca-invoice", "arca-roundtrip"} {
+		if got := r.app.arcaCheck(kind, user); got.Verdict != vFail {
+			t.Fatalf("%s check: %+v", kind, got)
+		}
+		if v := r.app.arcaViewFor(user, &Task{CheckKind: kind}); v.Sent || v.SentAt != 0 || v.Ready {
+			t.Fatalf("%s view: %+v", kind, v)
+		}
+	}
+	if msg := r.post("web-wallet-roundtrip", "wallet", url.Values{"renew": {"1"}}); !strings.Contains(msg, "has not paid you yet") {
 		t.Fatal(msg)
 	}
-	r.checkSend(original, "paid", "")
-	r.checkSend(original+1, "", "")
+	r.app.followInvoices()
+	if r.calls("lightning") != 0 {
+		t.Fatal("followed a released invoice")
+	}
+	msg := r.post("web-wallet-invoice", "wallet", url.Values{"code": {strings.ToUpper(invoice)}})
+	if !strings.Contains(msg, "new receive code in your linked web wallet") || r.calls("lightning") != 0 {
+		t.Fatal(msg)
+	}
+	msg = r.post("web-wallet-invoice", "wallet", url.Values{"code": {" LnTb430N1pjxyzacd "}})
+	if !strings.Contains(msg, "paid your invoice") || r.calls("lightning") != 1 {
+		t.Fatal(msg)
+	}
+	var target string
+	if err := r.app.db.QueryRow("SELECT target FROM arca_sends WHERE state='paid'").Scan(&target); err != nil || target != "lntb430n1pjxyzacd" {
+		t.Fatalf("stored invoice %q, err %v", target, err)
+	}
+	r.checkSend(id, "released", "")
+}
+
+func TestBegunReleasedWorkerRestart(t *testing.T) {
+	r := newArcaRig(t)
+	everyAccountMayDrawOnWallets(t, r.app)
+	const invoice = "lntb420n1pjxyzacd"
+	id := r.addSend("invoice", invoice, "btc", 42, "released", "", now())
+	if _, err := r.app.db.Exec(`INSERT INTO arca_jobs(user_id,purpose,kind,target,send_id,idempotency_key,state,created_at,updated_at)
+		VALUES(1,'invoice','pay_invoice',?,?,'invoice','running',0,0)`, invoice, id); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done, err := r.app.startArcaWorker(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	msg := r.post("web-wallet-invoice", "wallet", url.Values{"code": {invoice}})
+	if !strings.Contains(msg, "new receive code in your linked web wallet") {
+		t.Fatal(msg)
+	}
+	var state, why string
+	if err := r.app.db.QueryRow("SELECT state,error FROM arca_jobs WHERE send_id=?", id).Scan(&state, &why); err != nil || state != "failed" || strings.Contains(why, "reconciliation") {
+		t.Fatalf("job %q, %q, err %v", state, why, err)
+	}
+	r.checkSend(id, "released", "")
+
+	paid := r.addSend("invoice", "lntb430n1pjxyzacd", "btc", 43, "paid", "", now())
+	if _, err := r.app.db.Exec(`INSERT INTO arca_jobs(user_id,purpose,kind,target,send_id,idempotency_key,state,result,created_at,updated_at)
+		VALUES(1,'invoice','pay_invoice','LNTB430N1PJXYZACD',?,'paid','done','Emissio paid your invoice.',0,0)`, paid); err != nil {
+		t.Fatal(err)
+	}
+	msg = r.post("web-wallet-invoice", "wallet", url.Values{"code": {"LnTb430n1pjxyzacd"}})
+	if !strings.Contains(msg, "new receive code in your linked web wallet") {
+		t.Fatal(msg)
+	}
+	r.checkSend(paid, "paid", "")
 }
 
 func TestBegunUnconfirmedRefusal(t *testing.T) {
@@ -229,8 +411,8 @@ func TestBegunWorkerStartup(t *testing.T) {
 	id := r.addSend("invoice", "inv", "asset", 42, "begun", "", now())
 	untouched := []int64{
 		r.addSend("invoice", "", "asset", 42, "begun", "", 0),
-		r.addSend("invoice", "inv", "", 42, "begun", "", 0),
-		r.addSend("invoice", "inv", "asset", 0, "begun", "", 0),
+		r.addSend("invoice", "other", "", 42, "begun", "", 0),
+		r.addSend("invoice", "other", "asset", 0, "begun", "", 0),
 		r.addSend("roundtrip", "inv", "asset", 42, "begun", "", 0),
 		r.addSend("name", "inv", "asset", 42, "begun", "", 0),
 	}
@@ -296,10 +478,10 @@ func TestBegunSendSnapshots(t *testing.T) {
 				t.Fatalf("response %q, calls %q, err %v", msg, calls, err)
 			}
 			if tc.release {
-				r.checkSend(1, "", "")
-				return
+				r.checkSend(1, "released", "")
+			} else {
+				r.checkSend(1, "begun", "")
 			}
-			r.checkSend(1, "begun", "")
 			var owner, gotAsset string
 			var atoms int64
 			err = r.app.db.QueryRow("SELECT target,asset,atoms FROM arca_sends WHERE id=1").Scan(&owner, &gotAsset, &atoms)
