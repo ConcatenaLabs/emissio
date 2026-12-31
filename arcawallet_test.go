@@ -38,12 +38,67 @@ func TestFaucetAssets(t *testing.T) {
 		}
 	}
 	other := strings.Repeat("ab", 32)
-	t.Setenv("EMISSIO_FAUCET_ASSETS", " "+strings.ToUpper(other)+" , ,"+testnetUSDXAsset)
+	t.Setenv("EMISSIO_FAUCET_ASSETS", " "+strings.ToUpper(other)+" , "+testnetUSDXAsset)
 	db := mustOpenDB(filepath.Join(t.TempDir(), "test.db"))
 	defer db.Close()
 	app := NewApp(loadConfig(), db)
 	if len(app.faucetAsset) != 2 || !app.faucetAsset[other] || !app.faucetAsset[testnetUSDXAsset] {
 		t.Fatalf("configured faucet assets: %v", app.faucetAsset)
+	}
+}
+
+func TestParseFaucetAssets(t *testing.T) {
+	for _, raw := range []string{" ", ",", strings.Repeat("gg", 32), strings.Repeat("ab", 31), strings.Repeat("ab", 33), testnetUSDXAsset + ", ", testnetUSDXAsset + ",bad"} {
+		if _, err := parseFaucetAssets(raw); err == nil {
+			t.Errorf("accepted invalid faucet assets %q", raw)
+		}
+	}
+	got, err := parseFaucetAssets(" " + strings.ToUpper(testnetUSDXAsset) + " , " + testnetPolicyAsset + " ")
+	if err != nil || len(got) != 2 || got[0] != testnetUSDXAsset || got[1] != testnetPolicyAsset {
+		t.Fatalf("parsed faucet assets %v, err = %v", got, err)
+	}
+}
+
+func TestSwapCopyMigration(t *testing.T) {
+	app, _, _ := newTestServer(t)
+	current, err := taskBySlug(app.db, "web-wallet-swap")
+	if err != nil || current.Body == oldSwapBody {
+		t.Fatalf("expected updated swap instructions, got %+v, err = %v", current, err)
+	}
+	for _, tc := range []struct{ before, want string }{
+		{oldSwapBody, current.Body},
+		{"custom instructions", "custom instructions"},
+	} {
+		if _, err := app.db.Exec("UPDATE tasks SET body = ? WHERE slug = 'web-wallet-swap'", tc.before); err != nil {
+			t.Fatal(err)
+		}
+		seedDB(app.db)
+		got, err := taskBySlug(app.db, "web-wallet-swap")
+		if err != nil || got.Body != tc.want {
+			t.Fatalf("after migration got %+v, want body %q, err = %v", got, tc.want, err)
+		}
+	}
+}
+
+func TestSwapHistoryLookup(t *testing.T) {
+	r := newArcaRig(t)
+	user, err := getUserByID(r.app.db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := r.addCode("swap", randHex(32), randHex(32))
+	if _, err := r.app.db.Exec("UPDATE arca_codes SET paid_leaf = 'paid', paid_at = 1, paid_asset = ?, paid_atoms = ? WHERE id = ?",
+		" "+strings.ToUpper(testnetUSDXAsset)+" ", "1"+proofTag(user.ClaimCode), c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.app.arcaCheck("arca-swap", user); got.Verdict != vFail || !strings.Contains(got.Note, "without a swap in its record") {
+		t.Fatalf("missing coin: %+v", got)
+	}
+	if _, err := r.app.db.Exec("ALTER TABLE arca_coins DROP COLUMN swap_provenance"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.app.arcaCheck("arca-swap", user); got.Verdict != vWait {
+		t.Fatalf("failed lookup: %+v", got)
 	}
 }
 

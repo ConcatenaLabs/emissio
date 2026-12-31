@@ -151,7 +151,7 @@ func TestReconcileSwapProvenance(t *testing.T) {
 		{"multi-asset payment", plain, []string{usdx, tseq}, 1, vPass},
 		{"multi-asset ancestor", trade, []string{usdx}, 1, vPass},
 		{"order fill", realOf(t, "fill", 1626), []string{usdx}, 1, vPass},
-		{"htlc-2 claim", lock, []string{usdx}, 1, vPass},
+		{"single-asset htlc-2 claim", lock, []string{usdx}, 0, vFail},
 		{"outside faucet", nil, []string{strings.Repeat("ab", 32)}, 0, vPass},
 		{"tSEQ after swap", trade, []string{tseq}, 1, vFail},
 	} {

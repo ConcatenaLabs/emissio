@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -159,7 +160,7 @@ func loadConfig() Config {
 		PoolsURL:      envOr("EMISSIO_POOLS", ""),
 		SumsURL:       envOr("EMISSIO_SUMS", ""),
 		FaucetAddrs:   strings.Split(envOr("EMISSIO_FAUCET_ADDRESSES", "tb1phruj5gk2nqrd4atn58rjr7msakm64fxsh5famwwerraz5wu29qnqkk43tk"), ","),
-		FaucetAssets:  strings.Split(envOr("EMISSIO_FAUCET_ASSETS", testnetFaucetAssets), ","),
+		FaucetAssets:  strings.Split(testnetFaucetAssets, ","),
 		Wallet:        envOr("EMISSIO_WALLET", ""),
 		WalletFeeRate: envOr("EMISSIO_WALLET_FEE_RATE", "2"),
 		ArcaBin:       envOr("EMISSIO_ARCA", ""),
@@ -181,6 +182,13 @@ func loadConfig() Config {
 		PayoutURL:     envOr("EMISSIO_PAYOUT_URL", ""),
 		PayoutNetwork: envOr("EMISSIO_PAYOUT_NETWORK", "testnet"),
 		PayoutHRPs:    strings.Split(envOr("EMISSIO_PAYOUT_HRPS", "tb"), ","),
+	}
+	if raw, ok := os.LookupEnv("EMISSIO_FAUCET_ASSETS"); ok && raw != "" {
+		assets, err := parseFaucetAssets(raw)
+		if err != nil {
+			log.Fatalf("EMISSIO_FAUCET_ASSETS: %v", err)
+		}
+		cfg.FaucetAssets = assets
 	}
 	// The payout asset is tSEQ on the testnet unless named, and must be named
 	// for any other payout: SEQ is not assumed anywhere else.
@@ -216,6 +224,18 @@ func loadConfig() Config {
 	}
 	cfg.CoreCompatRules = rules
 	return cfg
+}
+
+func parseFaucetAssets(raw string) ([]string, error) {
+	assets := strings.Split(raw, ",")
+	for i, asset := range assets {
+		asset = strings.TrimSpace(asset)
+		if id, err := hex.DecodeString(asset); err != nil || len(id) != 32 {
+			return nil, fmt.Errorf("asset %d must be 64 hexadecimal characters", i+1)
+		}
+		assets[i] = strings.ToLower(asset)
+	}
+	return assets, nil
 }
 
 func envOr(k, def string) string {

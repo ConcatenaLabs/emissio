@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -123,18 +124,42 @@ func TestInspectRecordSwapHistory(t *testing.T) {
 	single := synthTransfer(t, nil, owner, nonce, nil, first, first)
 	htlc1 := append(bytes.Clone(single), make([]byte, 1+32+4+2)...)
 	htlc1[1] = 3
+	// The exit flag follows the batch input, checkpoint and signatures.
+	batch := realOf(t, "batch", 362)[1:]
+	two := synthTransfer(t, batch, owner, nonce, nil, first, other)
+	outputCount := 3 + len(batch) + 8 + 4*64
+	withExit := slices.Insert(bytes.Clone(two), outputCount, 1)
+	withExit[0] = coinRecordVersionExit
+	zeroFirst, zeroSecond := bytes.Clone(two), bytes.Clone(two)
+	firstAmount := outputCount + 1 + 32
+	binary.LittleEndian.PutUint64(zeroFirst[firstAmount:], 0)
+	binary.LittleEndian.PutUint64(zeroSecond[firstAmount+32+8+1:], 0)
+
+	// The payment, change and htlc-2 fixtures all pay the same two assets.
+	// Give their outputs a single asset ID to isolate change and the lock.
+	oneAsset := func(name string) []byte {
+		a, _ := hex.DecodeString("00af1bea8b40667722f77c461817ac93873ca23f29391dff33132ec6b9b8b77f")
+		b, _ := hex.DecodeString("6f36144e428cbf16bdb960b49200014f9636463f9385c79fa4228277c5270675")
+		return bytes.ReplaceAll(realNamed(t, name), b, a)
+	}
 	for _, tc := range []struct {
 		name string
 		raw  []byte
 		want bool
 	}{
 		{"last byte differs", multi, true},
+		{"version 2 multi-asset transfer", withExit, true},
+		{"zero first asset", zeroFirst, false},
+		{"zero second asset", zeroSecond, false},
 		{"same asset with change", single, false},
+		{"same-asset payment", oneAsset("paid"), false},
+		{"same-asset change", oneAsset("change-of-paid"), false},
 		{"single-asset htlc-1", htlc1, false},
+		{"single-asset htlc-2", oneAsset("htlc-2 rd1"), false},
 		{"different assets in separate transfers", synthTransfer(t, single[1:], owner, nonce, nil, other), false},
 		{"version 2 fill", realNamed(t, "fill-paid"), true},
 		{"version 2 ancestor fill", realNamed(t, "spends-fill"), true},
-		{"htlc-2", realNamed(t, "htlc-2 rd1"), true},
+		{"multi-asset htlc-2", realNamed(t, "htlc-2 rd1"), true},
 	} {
 		if _, named, swapped, err := inspectRecord(tc.raw); err != nil || !named || swapped != tc.want {
 			t.Errorf("%s: named = %v, swapped = %v, err = %v", tc.name, named, swapped, err)

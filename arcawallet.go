@@ -1397,12 +1397,15 @@ func (a *App) arcaCheck(kind string, user *User) checkResult {
 				switch {
 				case c.PaidAtoms%proofAtoms != want:
 					why = fail("received %s of %s, which does not end in your proof decimals .%s", amountText(c.PaidAtoms), short(c.PaidAsset), proofTag(user.ClaimCode))
-				case strings.EqualFold(c.PaidAsset, a.cfg.PolicyAsset):
+				case strings.EqualFold(strings.TrimSpace(c.PaidAsset), a.cfg.PolicyAsset):
 					why = fail("paid in tSEQ: pay in the asset your swap got you")
-				case a.faucetAsset[strings.ToLower(c.PaidAsset)]:
+				case a.faucetAsset[strings.ToLower(strings.TrimSpace(c.PaidAsset))]:
 					var swapped int
 					if c.PaidLeaf != "" {
-						a.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = ?", c.PaidLeaf).Scan(&swapped)
+						err := a.db.QueryRow("SELECT swap_provenance FROM arca_coins WHERE leaf_id = ?", c.PaidLeaf).Scan(&swapped)
+						if err != nil && err != sql.ErrNoRows {
+							return wait("Emissio could not check this payment's swap history just now")
+						}
 					}
 					if swapped == 0 {
 						why = fail("received %s of faucet asset %s without a swap in its record: swap in the Swap tab first, then send what you got to a new receive code", amountText(c.PaidAtoms), short(c.PaidAsset))

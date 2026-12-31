@@ -551,10 +551,15 @@ func seedDB(db *sql.DB) {
 	}
 	// Replace only the obsolete default copy; preserve edited task text.
 	for _, t := range seedTasks {
-		if t.slug == "faucet-consolidate" {
+		switch t.slug {
+		case "faucet-consolidate":
 			if _, err := db.Exec("UPDATE tasks SET title = ?, body = ? WHERE slug = ? AND title = ? AND body = ?",
 				t.title, t.body, t.slug, "Combine two faucet payments in one transaction", oldConsolidationBody); err != nil {
 				log.Fatalf("update consolidation task: %v", err)
+			}
+		case "web-wallet-swap":
+			if _, err := db.Exec("UPDATE tasks SET body = ? WHERE slug = ? AND body = ?", t.body, t.slug, oldSwapBody); err != nil {
+				log.Fatalf("update swap task: %v", err)
 			}
 		}
 	}
@@ -592,3 +597,12 @@ Both coins must be the faucet's own payments, untouched. A coin you have already
 - Once it has confirmed, submit the txid.
 
 The check is automatic: the transaction must carry your proof decimals and spend coins from two faucet payments.`
+
+const oldSwapBody = `Trade one asset for another in the web wallet, then use what you got.
+
+- Open Swap, choose what you pay and what you receive, enter an amount, then press Review and Trade.
+- Press the button below for Emissio's receive code for your account.
+- In Send, pay that code an amount of the asset you got that ends in your proof decimals, for example 1.{PROOF}.
+- Submit the task once it is sent.
+
+The check is automatic: the payment must reach your code with your proof decimals, in an asset other than tSEQ.`

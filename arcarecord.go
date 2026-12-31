@@ -208,9 +208,8 @@ func (r *recReader) body(tag, depth int) (*recLeaf, error) {
 		if err != nil {
 			return nil, err
 		}
-		// An atomic trade pays both assets in one transfer. An htlc-2
-		// lock also identifies a swap even when it pays one asset.
-		if multiAsset || tag == 10 {
+		// An atomic trade pays both assets in one transfer.
+		if multiAsset {
 			r.swapped = true
 		}
 		if idx, err := r.u8(); err != nil || idx >= m {
@@ -343,7 +342,7 @@ func (r *recReader) inputs(depth int) error {
 	return nil
 }
 
-// outputs compares asset IDs within a single transfer or fill.
+// outputs compares asset IDs of positive outputs within a single transfer or fill.
 func (r *recReader) outputs(max int) (count int, multiAsset bool, err error) {
 	count, err = r.u8()
 	if err != nil || count == 0 || count > max {
@@ -355,13 +354,16 @@ func (r *recReader) outputs(max int) (count int, multiAsset bool, err error) {
 		if err != nil {
 			return 0, false, err
 		}
-		if i == 0 {
-			first = asset
-		} else if !bytes.Equal(asset, first) {
-			multiAsset = true
-		}
-		if err := r.skip(8); err != nil {
+		amount, err := r.take(8)
+		if err != nil {
 			return 0, false, err
+		}
+		if binary.LittleEndian.Uint64(amount) > 0 {
+			if first == nil {
+				first = asset
+			} else if !bytes.Equal(asset, first) {
+				multiAsset = true
+			}
 		}
 		n, err := r.compactSize()
 		if err != nil || n > recMaxDestination {
