@@ -55,7 +55,7 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 	if a.arcaWorker != nil {
 		return nil, errors.New("wallet worker already started")
 	}
-	// A crash before beginPayment is safe to resume. After it, never resend.
+	// A crash before the begun write is safe to resume. After it, never resend.
 	tx, err := a.db.Begin()
 	if err != nil {
 		return nil, err
@@ -83,6 +83,9 @@ func (a *App) startArcaWorker(ctx context.Context) (<-chan struct{}, error) {
 	runner := &App{cfg: a.cfg, db: a.db, arcaContext: ctx}
 	go func() {
 		defer close(w.done)
+		if ctx.Err() == nil && a.arcaOn() {
+			runner.reconcileBegunRows(0)
+		}
 		next := time.Time{}
 		burst := 0
 		for ctx.Err() == nil {
