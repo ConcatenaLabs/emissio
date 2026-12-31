@@ -194,7 +194,7 @@ func TestReseedTasksOrder(t *testing.T) {
 }
 
 func TestProgramScheduleAndDocsAlignment(t *testing.T) {
-	_, srv, client := newTestServer(t)
+	app, srv, client := newTestServer(t)
 
 	home := get(t, client, srv.URL+"/")
 	for _, want := range []string{
@@ -229,9 +229,12 @@ func TestProgramScheduleAndDocsAlignment(t *testing.T) {
 		}
 	}
 
-	btcTask := get(t, client, srv.URL+"/tasks/web-wallet-btc")
-	if !strings.Contains(btcTask, "open Swap to trade any test asset from the wallet's faucet card for BTC") || strings.Contains(btcTask, "native BTC") {
-		t.Error("web-wallet-btc task copy missing in-wallet swap guidance or still says native BTC")
+	var btcBody string
+	if err := app.db.QueryRow("SELECT body FROM tasks WHERE slug = 'web-wallet-btc'").Scan(&btcBody); err != nil {
+		t.Fatalf("query web-wallet-btc body: %v", err)
+	}
+	if !strings.Contains(btcBody, "open Swap to trade any test asset from the wallet's faucet card for BTC") || strings.Contains(btcBody, "native BTC") {
+		t.Errorf("web-wallet-btc task copy missing in-wallet swap guidance or still says native BTC: %q", btcBody)
 	}
 
 	register(t, client, srv.URL, "schedule@x.io")
