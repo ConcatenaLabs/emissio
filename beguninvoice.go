@@ -174,7 +174,7 @@ type begunInvoice struct {
 
 const activeSend = `state NOT IN ('reserved','released','failed','returned','canceled','cancelled')`
 const invoiceClaim = `SELECT 1 FROM arca_sends WHERE id!=? AND ` + activeSend + `
-	AND (ref=? COLLATE NOCASE OR (purpose='invoice' AND target=? COLLATE NOCASE))`
+	AND (ref=? COLLATE NOCASE OR (purpose='invoice' AND target=? COLLATE NOCASE AND (state!='begun' OR id<?)))`
 
 func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed bool) {
 	if result.failed {
@@ -191,7 +191,7 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 		r, err := a.db.Exec(`UPDATE arca_sends SET state='paid',ref=?
 			WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
 			AND NOT EXISTS (`+invoiceClaim+`)`,
-			ref, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target)
+			ref, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target, p.id)
 		if err != nil {
 			log.Printf("arca: reconcile invoice payment %d: %v", p.id, err)
 			return
@@ -205,7 +205,7 @@ func (a *App) settleBegun(p begunInvoice, result invoiceOutcome, releaseClaimed 
 	}
 	_, err := a.db.Exec(`UPDATE arca_sends SET state='released'
 		WHERE id=? AND state='begun' AND purpose='invoice' AND target=? COLLATE NOCASE AND asset=? AND atoms=?
-		AND EXISTS (`+invoiceClaim+`)`, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target)
+		AND EXISTS (`+invoiceClaim+`)`, p.id, p.target, p.asset, p.atoms, p.id, ref, p.target, p.id)
 	if err != nil {
 		log.Printf("arca: release duplicate invoice %d: %v", p.id, err)
 	}

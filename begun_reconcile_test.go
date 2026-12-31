@@ -173,6 +173,22 @@ func TestBegunPendingDuplicateNeedsClaimedHash(t *testing.T) {
 	}
 }
 
+func TestBegunTwoRowsOldestWins(t *testing.T) {
+	for _, asset := range []string{"asset", "btc"} {
+		t.Run(asset, func(t *testing.T) {
+			r := newBegunRig(t)
+			hash := strings.Repeat("d", 64)
+			r.walletFile("payments.json", `{"`+hash+`":{"invoice":"inv","asset":"asset","amount":"42","state":"paid"}}`)
+			r.walletFile("btc-history.json", "["+btcMovement("inv", "successful", hash)+"]")
+			older := r.addSend("invoice", "inv", asset, 42, "begun", "", now()-600)
+			newer := r.addSend("invoice", "INV", asset, 42, "begun", "", now()-600)
+			r.app.reconcileBegunRows(0)
+			r.checkSend(older, "paid", hash)
+			r.checkSend(newer, "released", "")
+		})
+	}
+}
+
 func TestBegunCrossAccountReplay(t *testing.T) {
 	r := newArcaRig(t)
 	everyAccountMayDrawOnWallets(t, r.app)
