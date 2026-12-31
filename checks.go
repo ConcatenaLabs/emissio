@@ -962,7 +962,15 @@ func (a *App) releaseCheck(notes string, user *User) checkResult {
 		}
 	}
 	if len(releases) == 0 {
-		return fail("checksum of %s matches, but your peer announces %s, not release %s", file, ps[0].Subver, version[1])
+		var subvers []string
+		seen := make(map[string]bool)
+		for _, p := range ps {
+			if !seen[p.Subver] {
+				subvers = append(subvers, p.Subver)
+				seen[p.Subver] = true
+			}
+		}
+		return fail("checksum of %s matches, but the peers announcing your code report %s, not release %s", file, strings.Join(subvers, ", "), version[1])
 	}
 	if res = a.checkSustainedPeer(user, releases, tip); res.Verdict != vPass {
 		return res

@@ -188,7 +188,7 @@ func anchorMissHint(tx *chainTx, notes string, hashes []string, raw json.RawMess
 
 var (
 	seqMinConn         = 10 * time.Minute
-	seqSyncSlack int64 = 10
+	seqSyncSlack int64 = 32
 )
 
 type peer struct {
@@ -244,13 +244,12 @@ func seqPeerQuality(p peer, tip int64) (reason string, ok bool) {
 	}
 	msgs := p.BytesRecvPerMsg
 	if p.BytesRecv <= 0 || p.BytesSent <= 0 || msgs["getheaders"] <= 0 ||
-		max(msgs["sendheaders"], msgs["sendcmpct"], msgs["feefilter"], msgs["getdata"], msgs["wtxidrelay"]) <= 0 {
+		max(msgs["sendheaders"], msgs["sendcmpct"], msgs["feefilter"], msgs["getdata"]) <= 0 {
 		return "waiting for Sequentia traffic in both directions, including getheaders and another protocol message beyond the handshake", false
 	}
-	// Inbound followers can leave both synced heights at -1 even at the tip.
-	height := max(p.StartingHeight, p.SyncedHeaders, p.SyncedBlocks)
-	if height < tip-seqSyncSlack {
-		return fmt.Sprintf("your Sequentia peer is behind at height %d (public tip %d). Let it sync and reconnect if the reported height stays low", height, tip), false
+	// StartingHeight is self-reported once at connection time.
+	if min(p.SyncedHeaders, p.SyncedBlocks) < max(0, tip-seqSyncSlack) {
+		return fmt.Sprintf("your Sequentia peer's synced headers (%d) and blocks (%d) are behind the public tip (%d)", p.SyncedHeaders, p.SyncedBlocks, tip), false
 	}
 	return "", true
 }
@@ -304,18 +303,26 @@ func seqConnectionWait(p peer, now time.Time) string {
 	return ""
 }
 
+func (a *App) seqPeerInboundGrowth(code string, p peer) (bool, error) {
+	var grew bool
+	err := a.db.QueryRow(`SELECT polls >= 2 AND last_bytes_recv > first_bytes_recv
+		FROM peer_observations WHERE code = ? AND peer_id = ? AND conntime = ?`, code, p.ID, p.Conntime).Scan(&grew)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return grew, err
+}
+
 func (a *App) seqPeerSustained(code string, p peer, now time.Time) checkResult {
 	if reason := seqConnectionWait(p, now); reason != "" {
 		return wait("%s", reason)
 	}
-	var live bool
-	err := a.db.QueryRow(`SELECT polls >= 2 AND (last_bytes_recv > first_bytes_recv OR last_bytes_sent > first_bytes_sent)
-		FROM peer_observations WHERE code = ? AND peer_id = ? AND conntime = ?`, code, p.ID, p.Conntime).Scan(&live)
-	if err != nil && err != sql.ErrNoRows {
+	live, err := a.seqPeerInboundGrowth(code, p)
+	if err != nil {
 		return unavailable("Sequentia peer observations unavailable")
 	}
 	if !live {
-		return wait("Emissio needs two observations of the same Sequentia connection with live traffic between them. Keep your node running")
+		return wait("Emissio needs two observations of the same Sequentia connection with more bytes received from your node. Keep your node running")
 	}
 	return pass("")
 }
@@ -346,7 +353,7 @@ func (a *App) seqHostVerdict(host string, userID int64, at int64) checkResult {
 func (a *App) checkSustainedPeer(user *User, ps []peer, tip int64) checkResult {
 	now := clock()
 	code := strings.ToLower(user.ClaimCode)
-	var pending checkResult
+	var pending, firstReview checkResult
 	for _, p := range ps {
 		if reason, ok := seqPeerQuality(p, tip); !ok {
 			if pending.Note == "" {
@@ -365,9 +372,17 @@ func (a *App) checkSustainedPeer(user *User, ps []peer, tip int64) checkResult {
 			continue
 		}
 		if res := a.seqHostVerdict(peerHost(p.Addr), user.ID, now.Unix()); res.Verdict != vPass {
-			return res
+			if res.Verdict == vWait {
+				pending = res
+			} else if firstReview.Note == "" {
+				firstReview = res
+			}
+			continue
 		}
 		return pass("seen as synced peer %s announcing %s, connected for %s with live traffic", p.Addr, p.Subver, now.Sub(time.Unix(p.Conntime, 0)).Round(time.Second))
+	}
+	if firstReview.Note != "" {
+		return firstReview
 	}
 	return pending
 }
@@ -423,6 +438,14 @@ func (a *App) recordSightings() {
 		}
 		if err := a.observePeer(codes[0], p, at); err != nil {
 			log.Printf("record peer observation: %v", err)
+			continue
+		}
+		live, err := a.seqPeerInboundGrowth(codes[0], p)
+		if err != nil {
+			log.Printf("read peer observation: %v", err)
+			continue
+		}
+		if !live {
 			continue
 		}
 		if _, err := a.db.Exec("INSERT INTO peer_sightings (code, seen_at, host) VALUES (?, ?, ?)", codes[0], at, peerHost(p.Addr)); err != nil {

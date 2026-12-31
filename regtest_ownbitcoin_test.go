@@ -73,6 +73,9 @@ func TestRegtestOwnBitcoinNode(t *testing.T) {
 	}
 	check := func(u *User, want string, v verdict) {
 		t.Helper()
+		// Record the connection before the tester sends traffic to the public node.
+		app.recordSightings()
+		T.call("ping")
 		lists()
 		got := app.ownBitcoinCheck(T.call("getanchorstatus"), u, time.Now())
 		t.Logf("%s: %s", u.ClaimCode, got.Note)

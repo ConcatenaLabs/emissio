@@ -74,11 +74,18 @@ func TestOwnBitcoinCheck(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"updated": updated, "height": 120001, "peers": ps})
 		os.WriteFile(peersFile, b, 0o600)
 	}
+	var peerID int64
 	seq := func(addrs ...string) string {
+		t.Helper()
 		var ps []peer
 		for _, addr := range addrs {
 			p := follower(code, now)
-			p.Addr = addr
+			peerID++
+			p.ID, p.Addr = peerID, addr
+			if err := app.observePeer(code, p, now.Unix()-1); err != nil {
+				t.Fatal(err)
+			}
+			p.BytesRecv++
 			ps = append(ps, p)
 		}
 		return peerJSON(t, ps...)
@@ -204,7 +211,13 @@ func TestOwnBitcoinCheck(t *testing.T) {
 	// goes to a reviewer, and the first still passes.
 	code2 := user2.ClaimCode
 	btc(fresh, bp{"198.51.100.7:51236", "/Satoshi:28.1.0(emissio-" + code2 + ")/", 119998, 119998, 30 * time.Minute, true, []string{"WITNESS", "NETWORK_LIMITED"}})
-	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, follower(code2, now)))
+	second := follower(code2, now.Add(-time.Second))
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, second))
+	if got := app.ownBitcoinCheck("", user2, now.Add(-time.Second)); got.Verdict != vWait || !strings.Contains(got.Note, "two observations") {
+		t.Fatalf("first Sequentia observation: %+v", got)
+	}
+	second.BytesRecv++
+	app.cfg.NodeCLI = fakeCLI(t, peerJSON(t, second))
 	if got := app.ownBitcoinCheck("", user2, now); got.Verdict != vReview || !strings.Contains(got.Note, "already been used for another account") {
 		t.Errorf("second account: %+v", got)
 	}

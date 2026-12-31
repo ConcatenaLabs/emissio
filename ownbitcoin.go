@@ -14,8 +14,9 @@ package main
 //     reads (EMISSIO_BTC_PEERS), each carrying the one before it on;
 //   - the public Sequentia node sees a synced peer announcing the code
 //     from the same address, exchanging messages beyond the handshake and
-//     connected for ten minutes. Both peers advertise witness and network
-//     service (full or limited);
+//     connected for ten minutes. The public node must receive more bytes
+//     from that peer between observations. Both peers advertise witness
+//     and network service (full or limited);
 //   - the shared Bitcoin endpoint, which a testnet node uses unless told
 //     otherwise, has had no call from that address for the quiet interval,
 //     by its record of each address's last call (EMISSIO_ANCHOR_SEEN,
@@ -291,7 +292,6 @@ func (a *App) ownBitcoinObserved(user *User, now time.Time) checkResult {
 	if len(ps) == 0 {
 		return wait("your Bitcoin node is seen (%s), but no Sequentia node announcing emissio-%s is connected to the public node yet: run it with -uacomment=emissio-%s -addnode=159.195.15.140:18444", btcAgent, code, code)
 	}
-	var seqReason string
 	matched := false
 	for _, p := range ps {
 		if peerHost(p.Addr) != btcHost {
@@ -299,11 +299,14 @@ func (a *App) ownBitcoinObserved(user *User, now time.Time) checkResult {
 		}
 		matched = true
 		if reason, ok := seqPeerQuality(p, tip); !ok {
-			seqReason = reason
+			res = wait("%s", reason)
 			continue
 		}
-		seqReason = seqConnectionWait(p, now)
-		if seqReason == "" {
+		if err := a.observePeer(code, p, now.Unix()); err != nil {
+			return unavailable("could not record the Sequentia peer observation")
+		}
+		res = a.seqPeerSustained(code, p, now)
+		if res.Verdict != vWait {
 			break
 		}
 	}
@@ -311,8 +314,8 @@ func (a *App) ownBitcoinObserved(user *User, now time.Time) checkResult {
 		seqHost := peerHost(ps[0].Addr)
 		return review("your Bitcoin node connects from %s and your Sequentia node from %s: the check needs both on one address. If they run on one machine and reach the internet by different addresses (IPv6 for one and IPv4 for the other, a VPN), connect both with the IPv4 addnode the task gives. A reviewer looks at this one", btcHost, seqHost)
 	}
-	if seqReason != "" {
-		return wait("%s", seqReason)
+	if res.Verdict != vPass {
+		return res
 	}
 	// 3. Not the shared endpoint, by a record that covers the whole interval.
 	rec, err := a.sharedLastCall(btcHost)

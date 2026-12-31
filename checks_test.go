@@ -288,7 +288,7 @@ func follower(code string, now time.Time) peer {
 	return peer{
 		ID: 42, Addr: "198.51.100.7:40000", Inbound: true, Conntime: now.Add(-10 * time.Minute).Unix(),
 		Subver:         "/Sequentia Core:25.2.4(emissio-" + code + ")/",
-		StartingHeight: 276958, SyncedHeaders: -1, SyncedBlocks: -1,
+		StartingHeight: 274958, SyncedHeaders: 276958, SyncedBlocks: 276958,
 		ServicesNames: []string{"WITNESS", "NETWORK_LIMITED"},
 		BytesRecv:     800, BytesSent: 500, BytesRecvPerMsg: map[string]int64{"getheaders": 80, "sendcmpct": 33},
 	}
@@ -311,9 +311,15 @@ var poorPeers = []struct {
 		p.BytesRecvPerMsg = map[string]int64{"version": 128, "verack": 24, "ping": 32, "pong": 32}
 	}},
 	{"only getheaders", "handshake", func(p *peer) { delete(p.BytesRecvPerMsg, "sendcmpct") }},
+	{"getheaders and wtxidrelay", "handshake", func(p *peer) {
+		p.BytesRecvPerMsg = map[string]int64{"getheaders": 80, "wtxidrelay": 24}
+	}},
 	{"no bytes received", "traffic", func(p *peer) { p.BytesRecv = 0 }},
 	{"no bytes sent", "traffic", func(p *peer) { p.BytesSent = 0 }},
-	{"old fork", "265499", func(p *peer) { p.StartingHeight = 265499 }},
+	{"old fork", "265499", func(p *peer) { p.SyncedHeaders, p.SyncedBlocks = 265499, 265499 }},
+	{"unknown sync heights", "synced headers (-1) and blocks (-1) are behind the public tip (276958)", func(p *peer) {
+		p.StartingHeight, p.SyncedHeaders, p.SyncedBlocks = 276958, -1, -1
+	}},
 	{"no witness", "WITNESS", func(p *peer) { p.ServicesNames = []string{"NETWORK"} }},
 	{"no network", "NETWORK", func(p *peer) { p.ServicesNames = []string{"WITNESS"} }},
 }
@@ -339,11 +345,14 @@ func nodeTestApp(t *testing.T) (*App, *User, string) {
 
 func TestReleaseCheck(t *testing.T) {
 	app, user, sum := nodeTestApp(t)
+	old := peer{Subver: "/Sequentia Core:25.2.3(emissio-0123456789)/"}
+	build := peer{Subver: "/Emissio-0123456789:25.2.4/"}
 	for _, c := range []struct {
 		peers, notes string
 		v            verdict
 		want         string
 	}{
+		{peerJSON(t, old, build, old), sum, vFail, old.Subver + ", " + build.Subver + ", not release 25.2.4"},
 		{`[{"addr":"1.2.3.4:5","subver":"/Sequentia Core:25.2.3(emissio-0123456789)/"}]`, sum, vFail, "not release 25.2.4"},
 		{`[{"addr":"1.2.3.4:5","subver":"/Sequentia Core:25.2.4.1(emissio-0123456789)/"}]`, sum, vFail, "not release 25.2.4"},
 		{`[]`, sum, vWait, "no connected node announces emissio-0123456789"},
@@ -423,10 +432,6 @@ func TestSustainedNodeProofs(t *testing.T) {
 	check("build-from-source", "  ", user, vFail, "operating system")
 	check("build-from-source", "Debian 12", user, vFail, "client name")
 	app.recordSightings()
-	var host string
-	if err := app.db.QueryRow("SELECT host FROM peer_sightings WHERE code = ?", user.ClaimCode).Scan(&host); err != nil || host != "198.51.100.7" {
-		t.Fatalf("sighting host %q: %v", host, err)
-	}
 	p.BytesRecv++
 	check("install-release", sum, user, vWait, "two observations")
 	var polls, last int64
@@ -440,9 +445,10 @@ func TestSustainedNodeProofs(t *testing.T) {
 	p.Subver = "/Emissio-" + user.ClaimCode + ":25.2.4/"
 	check("build-from-source", "Debian 12", user, vWait, "9m0s")
 	at = at.Add(time.Minute)
-	check("build-from-source", "Debian 12", user, vWait, "live traffic")
-	at = at.Add(time.Second)
 	p.BytesSent++
+	check("build-from-source", "Debian 12", user, vWait, "more bytes received")
+	at = at.Add(time.Second)
+	p.BytesRecv++
 	check("build-from-source", "Debian 12", user, vReview, "peer checks passed, awaiting manual review of build notes")
 	p.ID++
 	check("build-from-source", "Debian 12", user, vWait, "two observations")
@@ -457,7 +463,7 @@ func TestSustainedNodeProofs(t *testing.T) {
 	p.Addr = "198.51.100.7:50000"
 	check("install-release", sum, other, vWait, "two observations")
 	at = at.Add(time.Second)
-	p.BytesSent++
+	p.BytesRecv++
 	check("install-release", sum, other, vReview, "already been used for another account")
 }
 

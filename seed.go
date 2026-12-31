@@ -415,7 +415,7 @@ The check is automatic: the bridge's own records show your transaction at that r
 - Start the node with -uacomment=emissio-{CODE} (your account code) and -addnode=159.195.15.140:18444, and keep it running while you submit.
 - In the notes, paste the checksum you computed.
 
-Emissio checks the published checksum and the exact version your node announces. Use only your account code. Keep the node synced and connected for at least 10 minutes. Emissio checks network and witness services, header requests and other protocol messages, and needs two observations with traffic between them. A reviewer checks addresses used by another account.`,
+Emissio checks the published checksum and the exact version your node announces. Use only your account code. Keep the node connected for at least 10 minutes with both synced headers and blocks within 32 blocks of the public tip. Emissio checks network and witness services, header requests and other protocol messages. The public node must receive more bytes from your node between two observations of the same connection. A reviewer checks addresses used by another account.`,
 	},
 	{
 		slug: "own-bitcoin-node", title: "Validate anchors with your own Bitcoin node", category: "Infrastructure", surface: "core", check: "own-bitcoin-node",
@@ -427,7 +427,7 @@ Emissio checks the published checksum and the exact version your node announces.
 - Check it: sequentia-cli getanchorstatus shows validateanchor true and anchorstatus ok.
 - Keep both nodes synced and connected for at least 10 minutes. Each must announce only your code, WITNESS and either NETWORK or NETWORK_LIMITED.
 
-Emissio checks for two consecutive Bitcoin observations, Sequentia header requests and other protocol messages, and 15 minutes without a call to the shared endpoint from your address. Different addresses or an address used by another account go to review. Emissio cannot see your settings. Paste getanchorstatus in the notes for help diagnosing problems.`,
+Emissio checks for two consecutive Bitcoin observations, Sequentia header requests and other protocol messages, and 15 minutes without a call to the shared endpoint from your address. The public Sequentia node must see both synced headers and blocks within 32 blocks of its tip and receive more bytes from your node between two observations of the same connection. Different addresses or an address used by another account go to review. Emissio cannot see your settings. Paste getanchorstatus in the notes for help diagnosing problems.`,
 	},
 	{
 		slug: "build-from-source", title: "Build Sequentia Core from source", category: "Infrastructure", surface: "core", check: "build-from-source",
@@ -439,7 +439,7 @@ Emissio checks for two consecutive Bitcoin observations, Sequentia header reques
 - Run your build on the testnet with -addnode=159.195.15.140:18444 so it connects to the public node, and submit this task while it is running.
 - In the notes, give your operating system and version, and anything in the build instructions that was wrong or missing.
 
-Keep the node synced and connected for at least 10 minutes. Emissio checks the client name, witness and network services, header requests and other protocol messages, and traffic between two observations. A reviewer checks your build notes and any shared address. The client name alone cannot prove a local build.`,
+Keep the node connected for at least 10 minutes with both synced headers and blocks within 32 blocks of the public tip. Emissio checks the client name, witness and network services, header requests and other protocol messages. The public node must receive more bytes from your node between two observations of the same connection. A reviewer checks your build notes and any shared address. The client name alone cannot prove a local build.`,
 	},
 	{
 		slug: "run-node", title: "Run a full node for a week", category: "Infrastructure", surface: "core", check: "run-node",
@@ -449,7 +449,7 @@ Keep the node synced and connected for at least 10 minutes. Emissio checks the c
 Full-node sovereignty is a core Sequentia principle: block producers cannot force rule changes on nodes that validate everything themselves.
 
 - Run a full node with -uacomment=emissio-{CODE} (your account code, which the node announces to its peers) and -addnode=159.195.15.140:18444 so it stays connected to the public node.
-- Keep it running for a week. Every ten minutes Emissio counts synced peers announcing only your code, with witness and network services, header requests and other protocol messages.
+- Keep it running for a week. Every ten minutes Emissio counts synced peers announcing only your code, with witness and network services, header requests and other protocol messages. Both synced headers and blocks must be within 32 blocks of the public tip. Sightings count once the public node has received additional bytes from your node since the first observation of that connection.
 - After seven days, submit this task.
 
 Your sightings must span at least 6.5 days and cover at least 80% of the last week's ten-minute slots. If another account has used your latest node address, a reviewer decides.`,
