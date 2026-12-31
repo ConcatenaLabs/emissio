@@ -124,7 +124,7 @@ func (f *fakeBot) send(from int64, username, text string, ago time.Duration) int
 		sender["username"] = username
 	}
 	f.queue = append(f.queue, map[string]any{"update_id": f.next, "message": map[string]any{
-		"message_id": f.next, "date": time.Now().Add(-ago).Unix(), "text": text,
+		"message_id": f.next, "date": clock().Add(-ago).Unix(), "text": text,
 		"from": sender, "chat": map[string]any{"id": from, "type": "private"}}})
 	return f.next
 }
@@ -388,12 +388,26 @@ func TestBotRedelivery(t *testing.T) {
 	}
 }
 
+// Let the newest anchor clear the age minimum so only the weak estimate blocks approval.
+func setTelegramReviewTime(t *testing.T) {
+	t.Helper()
+	at := time.UnixMilli(tgAnchors[len(tgAnchors)-1].MS).AddDate(3, 0, 0)
+	previous := clock
+	clock = func() time.Time { return at }
+	t.Cleanup(func() { clock = previous })
+}
+
 // An id beyond the newest anchor gives no age to vouch for: the message
 // files nothing on its own; the owner asks for a reviewer from the form,
 // which reads the message the poller kept.
 func TestBotUnreadableAgeGoesToTheForm(t *testing.T) {
 	g := newTgRig(t)
 	c, code, id := g.account(t, "new@example.com", "10.3.0.10")
+	setTelegramReviewTime(t)
+	// Session creation uses wall time, so align its expiry with the test clock.
+	if _, err := g.app.db.Exec("UPDATE sessions SET expires_at = ? WHERE user_id = ?", clock().Add(sessionTTL).Unix(), id); err != nil {
+		t.Fatal(err)
+	}
 	csrf := csrfOf(t, c, g.srv.URL+"/account")
 	verify := func(handle string) string {
 		return from(t, c, "10.3.0.10", g.srv.URL+"/account/verify", url.Values{"csrf": {csrf}, "platform": {"telegram"}, "handle": {handle}})
@@ -431,7 +445,7 @@ func TestBotYoungAndStale(t *testing.T) {
 	_, code, id := g.account(t, "young@example.com", "10.3.0.12")
 	user, _ := getUserByID(g.app.db, id)
 	sent := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC).Unix()
-	if o := g.app.tgVerify(user, tgSender{ID: 5500000000, Username: "young_tg", Sent: sent}, false); o.Kind != "young" {
+	if o := g.app.tgVerify(user, tgSender{ID: 7200000000, Username: "young_tg", Sent: sent}, false); o.Kind != "young" {
 		t.Fatalf("young: %s", o.Kind)
 	}
 	if w := tgWords("young", &tgOutcome{Created: time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC)}); !strings.Contains(w, "under 2 years old (made about July 2024)") {
